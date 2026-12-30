@@ -27,6 +27,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
@@ -63,8 +64,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var presetSpinner: Spinner
     private lateinit var dropdownArrow: TextView
     private lateinit var deleteCustomBtn: Button
+    private lateinit var presetsGridContainer: LinearLayout
     private val seekBars = mutableListOf<SeekBar>()
     private val valueTexts = mutableListOf<TextView>()
+    private val presetButtons = mutableListOf<Pair<String, Button>>()
 
     private var activePresetName: String? = null
     private var isUpdatingUi = false
@@ -91,7 +94,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Top section (~half screen): Header + Controls + Preset selector
+        // Top section (~half screen): Header + Controls + Spinner + Preset Grid
         val topSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -107,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(8) }
         }
 
         val title = TextView(this).apply {
@@ -131,8 +134,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(42)
-            ).apply { bottomMargin = dp(10) }
+                dp(40)
+            ).apply { bottomMargin = dp(8) }
         }
 
         fun miniBtn(label: String, fill: Int, stroke: Int, textCol: Int, marginEndDp: Int = 6, onClick: () -> Unit) =
@@ -161,7 +164,7 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putString("active_preset", "Flat").apply()
             applyBandsToUi(flat)
             saveBands(flat)
-            refreshSpinner()
+            refreshPresetControls()
             sendEqStateToService(startServiceFirst = true)
         })
         controlsRow.addView(miniBtn("Stop", cardColor, accentRed, accentRed, 0) {
@@ -178,7 +181,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10), dp(2), dp(6), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(42)
+                dp(40)
             ).apply { bottomMargin = dp(8) }
         }
 
@@ -205,18 +208,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val selected = presets.find { it.name == activePresetName }
                 if (selected != null && selected.isCustom && selected.name != "Custom") {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("حذف البروفيل")
-                        .setMessage("تحذف \"${selected.name}\"؟")
-                        .setPositiveButton("حذف") { _, _ ->
-                            presets.removeAll { it.isCustom && it.name == selected.name }
-                            saveCustomPresets(presets.filter { it.isCustom && it.name != "Custom" })
-                            activePresetName = presets.firstOrNull()?.name
-                            prefs.edit().putString("active_preset", activePresetName).apply()
-                            refreshSpinner()
-                        }
-                        .setNegativeButton("إلغاء", null)
-                        .show()
+                    confirmDeleteCustomPreset(selected.name)
                 }
             }
         }
@@ -225,9 +217,24 @@ class MainActivity : AppCompatActivity() {
         presetRow.addView(dropdownArrow)
         presetRow.addView(deleteCustomBtn)
 
+        // Preset buttons filling the empty space in topSection
+        val presetsScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        presetsGridContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        presetsScroll.addView(presetsGridContainer)
+
         topSection.addView(headerRow)
         topSection.addView(controlsRow)
         topSection.addView(presetRow)
+        topSection.addView(presetsScroll)
 
         // Bottom section (~half screen): 10 Vertical Equalizer Columns
         val eqContainer = LinearLayout(this).apply {
@@ -357,7 +364,12 @@ class MainActivity : AppCompatActivity() {
         root.addView(eqContainer)
 
         setContentView(root)
+        refreshPresetControls()
+    }
+
+    private fun refreshPresetControls() {
         refreshSpinner()
+        rebuildPresetGrid()
     }
 
     private fun refreshSpinner() {
@@ -395,16 +407,96 @@ class MainActivity : AppCompatActivity() {
                 deleteCustomBtn.visibility =
                     if (preset.isCustom && preset.name != "Custom") View.VISIBLE else View.GONE
                 if (isUpdatingUi) return
-                activePresetName = preset.name
-                getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
-                    .edit().putString("active_preset", preset.name).apply()
-                applyBandsToUi(preset.bandsDb)
-                saveBands(preset.bandsDb)
-                sendEqStateToService(startServiceFirst = true)
+                selectPreset(preset)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
         isUpdatingUi = false
+    }
+
+    private fun rebuildPresetGrid() {
+        presetsGridContainer.removeAllViews()
+        presetButtons.clear()
+
+        var currentRow: LinearLayout? = null
+        presets.forEachIndexed { index, preset ->
+            if (index % 2 == 0) {
+                currentRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+                presetsGridContainer.addView(currentRow)
+            }
+
+            val btn = Button(this).apply {
+                text = if (preset.isCustom) "${preset.name} ★" else preset.name
+                isAllCaps = false
+                textSize = 12f
+                maxLines = 1
+                setPadding(dp(8), dp(2), dp(8), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    dp(34),
+                    1f
+                ).apply {
+                    if (index % 2 == 0) marginEnd = dp(6)
+                }
+                setOnClickListener { selectPreset(preset) }
+                if (preset.isCustom && preset.name != "Custom") {
+                    setOnLongClickListener {
+                        confirmDeleteCustomPreset(preset.name)
+                        true
+                    }
+                }
+            }
+            presetButtons.add(preset.name to btn)
+            currentRow?.addView(btn)
+        }
+        refreshPresetButtonStyles()
+    }
+
+    private fun refreshPresetButtonStyles() {
+        presetButtons.forEach { (name, btn) ->
+            if (name == activePresetName) {
+                btn.background = pillDrawable(accentCyan, accentCyan)
+                btn.setTextColor(Color.parseColor("#082F49"))
+            } else {
+                btn.background = pillDrawable(cardColor, Color.parseColor("#334155"))
+                btn.setTextColor(textSecondary)
+            }
+        }
+    }
+
+    private fun selectPreset(preset: EqPreset10) {
+        activePresetName = preset.name
+        getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
+            .edit().putString("active_preset", preset.name).apply()
+        applyBandsToUi(preset.bandsDb)
+        saveBands(preset.bandsDb)
+        refreshSpinner()
+        refreshPresetButtonStyles()
+        sendEqStateToService(startServiceFirst = true)
+    }
+
+    private fun confirmDeleteCustomPreset(name: String) {
+        AlertDialog.Builder(this)
+            .setTitle("حذف البروفيل")
+            .setMessage("تحذف \"$name\"؟")
+            .setPositiveButton("حذف") { _, _ ->
+                presets.removeAll { it.isCustom && it.name == name }
+                saveCustomPresets(presets.filter { it.isCustom && it.name != "Custom" })
+                if (activePresetName == name) {
+                    activePresetName = presets.firstOrNull()?.name
+                    getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
+                        .edit().putString("active_preset", activePresetName).apply()
+                }
+                refreshPresetControls()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
     }
 
     private fun stepBand(index: Int, deltaDb: Float) {
@@ -437,7 +529,9 @@ class MainActivity : AppCompatActivity() {
         }
         if (activePresetName != "Custom") {
             activePresetName = "Custom"
-            refreshSpinner()
+            refreshPresetControls()
+        } else {
+            refreshPresetButtonStyles()
         }
     }
 
@@ -468,7 +562,7 @@ class MainActivity : AppCompatActivity() {
                 getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
                     .edit().putString("active_preset", name).apply()
                 saveBands(bands)
-                refreshSpinner()
+                refreshPresetControls()
                 sendEqStateToService(startServiceFirst = true)
             }
             .setNegativeButton("إلغاء", null)
