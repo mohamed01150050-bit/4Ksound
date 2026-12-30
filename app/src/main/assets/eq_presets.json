@@ -2,21 +2,15 @@
   "presets": [
     {
       "name": "PUBG Footsteps",
-      "bassDb": 2.0,
-      "midDb": 4.5,
-      "trebleDb": 6.0
+      "bandsDb": [1.0, 2.0, 1.5, 0.0, 2.5, 4.5, 5.5, 6.0, 5.0, 3.5]
     },
     {
       "name": "Cinema Warm",
-      "bassDb": 5.0,
-      "midDb": 1.0,
-      "trebleDb": 2.5
+      "bandsDb": [5.0, 4.5, 3.0, 1.5, 0.5, 0.0, 0.5, 1.5, 2.0, 1.5]
     },
     {
       "name": "Flat",
-      "bassDb": 0.0,
-      "midDb": 0.0,
-      "trebleDb": 0.0
+      "bandsDb": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     }
   ]
 }
