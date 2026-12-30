@@ -836,6 +836,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadAllPresets(): List<EqPreset10> {
+        val defaults = defaultPresets()
         val base = try {
             val raw = assets.open("eq_presets.json").bufferedReader().use { it.readText() }
             val arr = JSONObject(raw).getJSONArray("presets")
@@ -851,14 +852,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 list.add(EqPreset10(name, bands, isCustom = false))
             }
-            if (list.isEmpty()) defaultPresets() else list
+            if (list.isEmpty()) {
+                defaults
+            } else {
+                val existingNames = list.map { it.name.lowercase() }.toSet()
+                list + defaults.filter { it.name.lowercase() !in existingNames }
+            }
         } catch (_: Exception) {
-            defaultPresets()
+            defaults
         }
         return loadCustomPresets() + base
     }
 
     private fun defaultPresets() = listOf(
+        // Existing 8 presets
         EqPreset10("Flat", List(10) { 0f }),
         EqPreset10("PUBG Footsteps", listOf(1f, 2f, 1.5f, 0f, 2.5f, 4.5f, 5.5f, 6f, 5f, 3.5f)),
         EqPreset10("Cinema Warm", listOf(5f, 4.5f, 3f, 1.5f, 0.5f, 0f, 0.5f, 1.5f, 2f, 1.5f)),
@@ -866,7 +873,30 @@ class MainActivity : AppCompatActivity() {
         EqPreset10("Vocal Clarity", listOf(-2f, -1.5f, 0f, 2f, 4.5f, 5.5f, 5f, 3.5f, 2f, 1f)),
         EqPreset10("Rock", listOf(4.5f, 3.5f, 1.5f, -0.5f, -1f, 1f, 3f, 4.5f, 5f, 4.5f)),
         EqPreset10("Night Mode", listOf(2f, 1.5f, 0.5f, 0f, 1.5f, 2f, 1f, -1f, -2.5f, -3.5f)),
-        EqPreset10("Treble Crisp", listOf(-2.5f, -1.5f, -0.5f, 0f, 1f, 2.5f, 4f, 5.5f, 6.5f, 7f))
+        EqPreset10("Treble Crisp", listOf(-2.5f, -1.5f, -0.5f, 0f, 1f, 2.5f, 4f, 5.5f, 6.5f, 7f)),
+
+        // Gaming & Competitive (3)
+        EqPreset10("PUBG Pro", listOf(-2f, -1f, 0f, 0.5f, 2.5f, 4.5f, 6f, 7f, 6f, 4f)),
+        EqPreset10("Gunfire & Direction", listOf(-3f, -2f, -0.5f, 1f, 3f, 5f, 6.5f, 7.5f, 7f, 5.5f)),
+        EqPreset10("eFootball Stadium", listOf(4f, 4.5f, 5f, 4f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
+
+        // Music & Wired Earphones (7)
+        EqPreset10("Sub-Bass Punch", listOf(9.5f, 8.5f, 5.5f, 2f, 0f, -0.5f, 0.5f, 1.5f, 2f, 1.5f)),
+        EqPreset10("Hip-Hop / Trap", listOf(8f, 7f, 4f, 1f, -0.5f, 1f, 2.5f, 4.5f, 5.5f, 4f)),
+        EqPreset10("EDM / Club", listOf(7f, 6f, 3.5f, 0f, -1.5f, 0.5f, 3f, 5f, 6f, 5.5f)),
+        EqPreset10("Acoustic / Unplugged", listOf(2f, 2.5f, 2f, 1.5f, 2.5f, 3f, 3.5f, 3f, 2.5f, 2f)),
+        EqPreset10("Jazz / Lounge", listOf(3f, 2.5f, 1.5f, 2f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f)),
+        EqPreset10("Classical / Orchestra", listOf(3.5f, 3f, 2f, 1f, 1.5f, 2f, 2.5f, 3.5f, 4.5f, 4f)),
+        EqPreset10("Pop / Radio", listOf(2.5f, 3f, 2f, 1f, 2.5f, 4f, 4.5f, 4f, 3.5f, 3f)),
+
+        // Movies, Football & Podcasts (4)
+        EqPreset10("Match / Commentary", listOf(-2f, -1.5f, 0f, 2.5f, 5f, 6.5f, 6f, 4f, 1.5f, -1f)),
+        EqPreset10("Dialogue Boost", listOf(-3f, -2f, -0.5f, 2f, 4.5f, 6f, 6.5f, 5f, 2.5f, 0.5f)),
+        EqPreset10("Action Cinema", listOf(8f, 7f, 4.5f, 1.5f, 1f, 2.5f, 3.5f, 4.5f, 5f, 3.5f)),
+        EqPreset10("Late Night Soft", listOf(1.5f, 1f, 0.5f, 0f, 1f, 1.5f, 0.5f, -2f, -4f, -5.5f)),
+
+        // Chill (1)
+        EqPreset10("Lo-Fi Chill", listOf(4f, 3.5f, 2.5f, 1.5f, 1f, 0.5f, -0.5f, -1.5f, -2.5f, -3.5f))
     )
 
     private fun dbToProgress(db: Float): Int = ((db.coerceIn(-12f, 12f) + 12f) * 10f).toInt()
