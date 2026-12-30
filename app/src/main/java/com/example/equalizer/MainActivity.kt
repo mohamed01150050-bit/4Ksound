@@ -176,6 +176,13 @@ class MainActivity : AppCompatActivity() {
             sendEqStateToService(startServiceFirst = true)
         })
         controlsRow.addView(miniBtn("Stop", colorSurface, colorYellow, colorYellow, 0) {
+            val stopIntent = Intent(this@MainActivity, EqualizerService::class.java).apply {
+                action = EqualizerService.ACTION_STOP_EQ
+            }
+            try {
+                startService(stopIntent)
+            } catch (_: Exception) {
+            }
             stopService(Intent(this@MainActivity, EqualizerService::class.java))
             statusText.text = "Stopped"
             statusText.setTextColor(colorYellow)
@@ -922,6 +929,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+            if (intent?.action == ACTION_STOP_EQ) {
+                releaseAudioEffects()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
             val bands = intent?.getFloatArrayExtra(EXTRA_BANDS_DB)
             if (bands != null && bands.size == bandFreqsHz.size) {
                 currentBands = bands
@@ -1038,6 +1057,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        private fun releaseAudioEffects() {
+            try { equalizer?.enabled = false } catch (_: Exception) {}
+            try { dynamics?.enabled = false } catch (_: Exception) {}
+            try { bassBoost?.enabled = false } catch (_: Exception) {}
+            try { virtualizer?.enabled = false } catch (_: Exception) {}
+            try { loudnessEnhancer?.enabled = false } catch (_: Exception) {}
+
+            try { equalizer?.release() } catch (_: Exception) {}
+            try { dynamics?.release() } catch (_: Exception) {}
+            try { bassBoost?.release() } catch (_: Exception) {}
+            try { virtualizer?.release() } catch (_: Exception) {}
+            try { loudnessEnhancer?.release() } catch (_: Exception) {}
+
+            equalizer = null
+            dynamics = null
+            bassBoost = null
+            virtualizer = null
+            loudnessEnhancer = null
+        }
+
         private fun buildNotification(): Notification {
             val channelId = "abogad_eq_channel"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1064,11 +1103,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onDestroy() {
-            equalizer?.release()
-            dynamics?.release()
-            bassBoost?.release()
-            virtualizer?.release()
-            loudnessEnhancer?.release()
+            releaseAudioEffects()
             super.onDestroy()
         }
 
@@ -1076,6 +1111,7 @@ class MainActivity : AppCompatActivity() {
 
         companion object {
             const val ACTION_APPLY_EQ = "com.example.equalizer.APPLY_EQ"
+            const val ACTION_STOP_EQ = "com.example.equalizer.ACTION_STOP_EQ"
             const val EXTRA_BANDS_DB = "extra_bands_db"
             const val EXTRA_BASS_STRENGTH = "extra_bass_strength"
             const val EXTRA_VIRTUALIZER_STRENGTH = "extra_virtualizer_strength"
