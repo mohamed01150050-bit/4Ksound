@@ -19,7 +19,6 @@ import android.os.Bundle
 import android.os.IBinder
 import android.widget.Button
 import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -64,6 +63,8 @@ class MainActivity : AppCompatActivity() {
     private var isUpdatingSliders = false
     private var presets: MutableList<EqPreset10> = mutableListOf()
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
@@ -78,7 +79,7 @@ class MainActivity : AppCompatActivity() {
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 130, 36, 96)
+            setPadding(dp(18), dp(48), dp(18), dp(36))
             setBackgroundColor(bgColor)
         }
 
@@ -92,20 +93,23 @@ class MainActivity : AppCompatActivity() {
             text = "Status: Ready"
             textSize = 14f
             setTextColor(accentCyan)
-            setPadding(0, 10, 0, 24)
+            setPadding(0, dp(6), 0, dp(14))
+        }
+
+        val buttonParams = { marginBottomDp: Int ->
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(64)
+            ).apply { bottomMargin = dp(marginBottomDp) }
         }
 
         val startBtn = Button(this).apply {
             text = "START SERVICE"
             textSize = 16f
             isAllCaps = false
-            minHeight = 132
             background = pillDrawable(accentGreen, accentGreen)
             setTextColor(Color.parseColor("#052E16"))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 14 }
+            layoutParams = buttonParams(12)
             setOnClickListener { sendEqStateToService(startServiceFirst = true) }
         }
 
@@ -113,13 +117,9 @@ class MainActivity : AppCompatActivity() {
             text = "SAVE CUSTOM PRESET"
             textSize = 15f
             isAllCaps = false
-            minHeight = 122
             background = pillDrawable(cardColor, accentCyan)
             setTextColor(accentCyan)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 14 }
+            layoutParams = buttonParams(12)
             setOnClickListener { showSavePresetDialog() }
         }
 
@@ -127,13 +127,9 @@ class MainActivity : AppCompatActivity() {
             text = "RESET (0 dB)"
             textSize = 15f
             isAllCaps = false
-            minHeight = 122
             background = pillDrawable(cardColor, accentAmber)
             setTextColor(accentAmber)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 14 }
+            layoutParams = buttonParams(12)
             setOnClickListener {
                 val flat = List(10) { 0f }
                 activePresetName = "Flat"
@@ -149,12 +145,11 @@ class MainActivity : AppCompatActivity() {
             text = "STOP SERVICE"
             textSize = 15f
             isAllCaps = false
-            minHeight = 122
             background = pillDrawable(cardColor, accentRed)
             setTextColor(accentRed)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                dp(64)
             )
             setOnClickListener {
                 stopService(Intent(this@MainActivity, EqualizerService::class.java))
@@ -167,16 +162,12 @@ class MainActivity : AppCompatActivity() {
             text = "Presets (${presets.size})"
             textSize = 18f
             setTextColor(textPrimary)
-            setPadding(0, 28, 0, 12)
+            setPadding(0, dp(18), 0, dp(10))
         }
 
-        val presetsScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-        }
         presetsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
         }
-        presetsScroll.addView(presetsRow)
 
         root.addView(title)
         root.addView(statusText)
@@ -185,7 +176,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(resetBtn)
         root.addView(stopBtn)
         root.addView(presetsLabel)
-        root.addView(presetsScroll)
+        root.addView(presetsRow)
 
         for (i in bandLabels.indices) {
             val bandColor = when {
@@ -196,12 +187,12 @@ class MainActivity : AppCompatActivity() {
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(24, 20, 24, 20)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
                 background = cardDrawable(cardColor, bandColor)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 14 }
+                ).apply { topMargin = dp(10) }
             }
 
             val initialDb = savedBands.getOrElse(i) { 0f }
@@ -219,7 +210,7 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 10 }
+                ).apply { topMargin = dp(6) }
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                         if (!fromUser || isUpdatingSliders) return
@@ -253,7 +244,7 @@ class MainActivity : AppCompatActivity() {
             hint = "مثال: سماعتي - رومات"
             setTextColor(textPrimary)
             setHintTextColor(textSecondary)
-            setPadding(36, 28, 36, 28)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
         }
 
         AlertDialog.Builder(this)
@@ -287,16 +278,33 @@ class MainActivity : AppCompatActivity() {
         presetButtons.clear()
         presetsLabel.text = "Presets (${presets.size})"
 
-        presets.forEach { preset ->
+        var currentRow: LinearLayout? = null
+
+        presets.forEachIndexed { index, preset ->
+            if (index % 2 == 0) {
+                currentRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(10) }
+                }
+                presetsRow.addView(currentRow)
+            }
+
             val btn = Button(this).apply {
                 text = if (preset.isCustom) "${preset.name} ★" else preset.name
                 isAllCaps = false
                 textSize = 14f
-                setPadding(40, 22, 40, 22)
+                maxLines = 1
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = 12 }
+                    0,
+                    dp(58),
+                    1f
+                ).apply {
+                    if (index % 2 == 0) marginEnd = dp(10)
+                }
                 setOnClickListener {
                     activePresetName = preset.name
                     getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
@@ -326,7 +334,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             presetButtons.add(preset.name to btn)
-            presetsRow.addView(btn)
+            currentRow?.addView(btn)
         }
         refreshPresetStyles()
     }
@@ -347,13 +355,13 @@ class MainActivity : AppCompatActivity() {
     private fun pillDrawable(fill: Int, stroke: Int) = GradientDrawable().apply {
         setColor(fill)
         cornerRadius = 999f
-        setStroke(2, stroke)
+        setStroke(dp(1), stroke)
     }
 
     private fun cardDrawable(fill: Int, accent: Int) = GradientDrawable().apply {
         setColor(fill)
-        cornerRadius = 28f
-        setStroke(2, Color.argb(90, Color.red(accent), Color.green(accent), Color.blue(accent)))
+        cornerRadius = dp(18).toFloat()
+        setStroke(dp(1), Color.argb(90, Color.red(accent), Color.green(accent), Color.blue(accent)))
     }
 
     private fun requestNotificationPermissionIfNeeded() {
