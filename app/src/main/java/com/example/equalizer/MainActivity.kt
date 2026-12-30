@@ -13,8 +13,12 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -50,15 +54,12 @@ class MainActivity : AppCompatActivity() {
         "1k", "2k", "4k", "8k", "16k"
     )
 
-    private val bgColor = Color.parseColor("#0F172A")
-    private val cardColor = Color.parseColor("#1E293B")
-    private val textPrimary = Color.parseColor("#F8FAFC")
-    private val textSecondary = Color.parseColor("#94A3B8")
-    private val accentCyan = Color.parseColor("#38BDF8")
-    private val accentGreen = Color.parseColor("#22C55E")
-    private val accentAmber = Color.parseColor("#F59E0B")
-    private val accentRed = Color.parseColor("#EF4444")
-    private val accentIndigo = Color.parseColor("#818CF8")
+    // Strict 4-color palette: Black, White, Yellow, Green
+    private val colorBlack = Color.parseColor("#000000")
+    private val colorSurface = Color.parseColor("#111111")
+    private val colorWhite = Color.parseColor("#FFFFFF")
+    private val colorYellow = Color.parseColor("#FACC15")
+    private val colorGreen = Color.parseColor("#22C55E")
 
     private lateinit var statusText: TextView
     private lateinit var presetSpinner: Spinner
@@ -73,6 +74,10 @@ class MainActivity : AppCompatActivity() {
     private var isUpdatingUi = false
     private var presets: MutableList<EqPreset10> = mutableListOf()
 
+    private var bassStrength: Int = 500
+    private var virtualizerStrength: Int = 350
+    private var loudnessGainMb: Int = 600
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,18 +88,21 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
         val savedBands = loadSavedBands() ?: presets.firstOrNull()?.bandsDb ?: List(10) { 0f }
         activePresetName = prefs.getString("active_preset", presets.firstOrNull()?.name)
+        bassStrength = prefs.getInt("fx_bass", 500)
+        virtualizerStrength = prefs.getInt("fx_virt", 350)
+        loudnessGainMb = prefs.getInt("fx_loud", 600)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(34), dp(8), dp(12))
-            setBackgroundColor(bgColor)
+            setBackgroundColor(colorBlack)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
             )
         }
 
-        // Top section (~half screen): Header + Controls + Spinner + Preset Grid
+        // Top section (~half screen): Header + Controls + FX + Spinner + Preset Grid
         val topSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -116,14 +124,14 @@ class MainActivity : AppCompatActivity() {
         val title = TextView(this).apply {
             text = "AboGad EQ"
             textSize = 20f
-            setTextColor(textPrimary)
+            setTextColor(colorWhite)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         statusText = TextView(this).apply {
             text = "Ready"
             textSize = 12f
-            setTextColor(accentCyan)
+            setTextColor(colorGreen)
             setPadding(dp(12), 0, dp(4), 0)
         }
 
@@ -152,13 +160,13 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { onClick() }
             }
 
-        controlsRow.addView(miniBtn("Start", accentGreen, accentGreen, Color.parseColor("#052E16")) {
+        controlsRow.addView(miniBtn("Start", colorGreen, colorGreen, colorBlack) {
             sendEqStateToService(startServiceFirst = true)
         })
-        controlsRow.addView(miniBtn("Save", cardColor, accentCyan, accentCyan) {
+        controlsRow.addView(miniBtn("Save", colorSurface, colorYellow, colorYellow) {
             showSavePresetDialog()
         })
-        controlsRow.addView(miniBtn("Reset", cardColor, accentAmber, accentAmber) {
+        controlsRow.addView(miniBtn("Reset", colorSurface, colorWhite, colorWhite) {
             val flat = List(10) { 0f }
             activePresetName = "Flat"
             prefs.edit().putString("active_preset", "Flat").apply()
@@ -167,17 +175,117 @@ class MainActivity : AppCompatActivity() {
             refreshPresetControls()
             sendEqStateToService(startServiceFirst = true)
         })
-        controlsRow.addView(miniBtn("Stop", cardColor, accentRed, accentRed, 0) {
+        controlsRow.addView(miniBtn("Stop", colorSurface, colorYellow, colorYellow, 0) {
             stopService(Intent(this@MainActivity, EqualizerService::class.java))
             statusText.text = "Stopped"
-            statusText.setTextColor(accentRed)
+            statusText.setTextColor(colorYellow)
         })
+
+        // Extra Audio Effects toggles (Bass / 3D / Boost)
+        val fxRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(34)
+            ).apply { bottomMargin = dp(8) }
+        }
+
+        lateinit var bassBtn: Button
+        lateinit var virtBtn: Button
+        lateinit var loudBtn: Button
+
+        fun styleFxBtn(btn: Button, active: Boolean) {
+            if (active) {
+                btn.background = pillDrawable(colorYellow, colorYellow)
+                btn.setTextColor(colorBlack)
+            } else {
+                btn.background = pillDrawable(colorSurface, colorWhite)
+                btn.setTextColor(colorWhite)
+            }
+        }
+
+        fun persistAndApplyFx() {
+            prefs.edit()
+                .putInt("fx_bass", bassStrength)
+                .putInt("fx_virt", virtualizerStrength)
+                .putInt("fx_loud", loudnessGainMb)
+                .apply()
+            sendEqStateToService(startServiceFirst = false)
+        }
+
+        bassBtn = Button(this).apply {
+            isAllCaps = false
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            fun sync() {
+                text = if (bassStrength > 0) "Bass: ${bassStrength / 10}%" else "Bass: Off"
+                styleFxBtn(this, bassStrength > 0)
+            }
+            sync()
+            setOnClickListener {
+                bassStrength = when (bassStrength) {
+                    0 -> 500
+                    500 -> 1000
+                    else -> 0
+                }
+                sync()
+                persistAndApplyFx()
+            }
+        }
+
+        virtBtn = Button(this).apply {
+            isAllCaps = false
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            fun sync() {
+                text = if (virtualizerStrength > 0) "3D: ${virtualizerStrength / 10}%" else "3D: Off"
+                styleFxBtn(this, virtualizerStrength > 0)
+            }
+            sync()
+            setOnClickListener {
+                virtualizerStrength = when (virtualizerStrength) {
+                    0 -> 350
+                    350 -> 800
+                    else -> 0
+                }
+                sync()
+                persistAndApplyFx()
+            }
+        }
+
+        loudBtn = Button(this).apply {
+            isAllCaps = false
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+            fun sync() {
+                text = if (loudnessGainMb > 0) "Boost: +${loudnessGainMb / 100}dB" else "Boost: Off"
+                styleFxBtn(this, loudnessGainMb > 0)
+            }
+            sync()
+            setOnClickListener {
+                loudnessGainMb = when (loudnessGainMb) {
+                    0 -> 600
+                    600 -> 1200
+                    else -> 0
+                }
+                sync()
+                persistAndApplyFx()
+            }
+        }
+
+        fxRow.addView(bassBtn)
+        fxRow.addView(virtBtn)
+        fxRow.addView(loudBtn)
 
         val presetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_VERTICAL
-            background = cardDrawable(cardColor, accentCyan)
+            background = cardDrawable(colorSurface, colorYellow)
             setPadding(dp(10), dp(2), dp(6), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -187,14 +295,14 @@ class MainActivity : AppCompatActivity() {
 
         presetSpinner = Spinner(this).apply {
             background = null
-            setPopupBackgroundDrawable(ColorDrawable(cardColor))
+            setPopupBackgroundDrawable(ColorDrawable(colorSurface))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
         }
 
         dropdownArrow = TextView(this).apply {
             text = "▾"
             textSize = 16f
-            setTextColor(accentCyan)
+            setTextColor(colorYellow)
             setPadding(dp(4), 0, dp(8), 0)
         }
 
@@ -202,8 +310,8 @@ class MainActivity : AppCompatActivity() {
             text = "حذف"
             textSize = 11f
             isAllCaps = false
-            background = pillDrawable(bgColor, accentRed)
-            setTextColor(accentRed)
+            background = pillDrawable(colorBlack, colorYellow)
+            setTextColor(colorYellow)
             layoutParams = LinearLayout.LayoutParams(dp(52), dp(30))
             setOnClickListener {
                 val selected = presets.find { it.name == activePresetName }
@@ -217,7 +325,6 @@ class MainActivity : AppCompatActivity() {
         presetRow.addView(dropdownArrow)
         presetRow.addView(deleteCustomBtn)
 
-        // Preset buttons filling the empty space in topSection
         val presetsScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
@@ -233,14 +340,15 @@ class MainActivity : AppCompatActivity() {
 
         topSection.addView(headerRow)
         topSection.addView(controlsRow)
+        topSection.addView(fxRow)
         topSection.addView(presetRow)
         topSection.addView(presetsScroll)
 
-        // Bottom section (~half screen): 10 Vertical Equalizer Columns
+        // Bottom section (~half screen): 10 Wide Vertical Equalizer Sliders
         val eqContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = cardDrawable(cardColor, accentIndigo)
-            setPadding(dp(2), dp(8), dp(2), dp(8))
+            background = cardDrawable(colorSurface, colorWhite)
+            setPadding(dp(1), dp(8), dp(1), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -249,11 +357,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         for (i in bandLabels.indices) {
-            val bandColor = when {
-                i < 3 -> accentAmber
-                i < 7 -> accentCyan
-                else -> accentIndigo
-            }
+            val bandColor = if (i < 4) colorYellow else colorGreen
 
             val col = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -271,7 +375,7 @@ class MainActivity : AppCompatActivity() {
                 text = "▲"
                 textSize = 10f
                 setPadding(0, 0, 0, 0)
-                background = pillDrawable(bgColor, bandColor)
+                background = pillDrawable(colorBlack, bandColor)
                 setTextColor(bandColor)
                 layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
                     bottomMargin = dp(4)
@@ -284,7 +388,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 9.5f
                 gravity = Gravity.CENTER
                 setIncludeFontPadding(false)
-                setTextColor(textPrimary)
+                setTextColor(colorWhite)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     dp(18)
@@ -303,12 +407,13 @@ class MainActivity : AppCompatActivity() {
                 max = 240
                 progress = dbToProgress(initialDb)
                 rotation = -90f
-                progressTintList = ColorStateList.valueOf(bandColor)
-                thumbTintList = ColorStateList.valueOf(textPrimary)
-                scaleY = 1.6f
+                progressDrawable = wideVerticalTrackDrawable(bandColor)
+                thumb = wideThumbDrawable(colorWhite, bandColor)
+                thumbTintList = ColorStateList.valueOf(colorWhite)
+                splitTrack = false
                 layoutParams = FrameLayout.LayoutParams(
                     dp(210),
-                    dp(64),
+                    dp(76),
                     Gravity.CENTER
                 )
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -332,7 +437,7 @@ class MainActivity : AppCompatActivity() {
                 text = "▼"
                 textSize = 10f
                 setPadding(0, 0, 0, 0)
-                background = pillDrawable(bgColor, bandColor)
+                background = pillDrawable(colorBlack, bandColor)
                 setTextColor(bandColor)
                 layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
                     topMargin = dp(4)
@@ -346,7 +451,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 10f
                 gravity = Gravity.CENTER
                 setIncludeFontPadding(false)
-                setTextColor(textSecondary)
+                setTextColor(colorWhite)
             }
 
             col.addView(upBtn)
@@ -367,6 +472,37 @@ class MainActivity : AppCompatActivity() {
         refreshPresetControls()
     }
 
+    private fun wideVerticalTrackDrawable(activeColor: Int): LayerDrawable {
+        val bgTrack = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(6).toFloat()
+            setColor(colorBlack)
+            setSize(-1, dp(12))
+        }
+        val fgTrack = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(6).toFloat()
+            setColor(activeColor)
+            setSize(-1, dp(12))
+        }
+        val clipFg = android.graphics.drawable.ClipDrawable(
+            fgTrack,
+            Gravity.START,
+            android.graphics.drawable.ClipDrawable.HORIZONTAL
+        )
+        return LayerDrawable(arrayOf(bgTrack, clipFg)).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+    }
+
+    private fun wideThumbDrawable(fillColor: Int, strokeColor: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(fillColor)
+        setStroke(dp(2), strokeColor)
+        setSize(dp(26), dp(26))
+    }
+
     private fun refreshPresetControls() {
         refreshSpinner()
         rebuildPresetGrid()
@@ -378,14 +514,14 @@ class MainActivity : AppCompatActivity() {
         val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, names) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val v = super.getView(position, convertView, parent) as TextView
-                v.setTextColor(textPrimary)
+                v.setTextColor(colorWhite)
                 v.textSize = 14f
                 return v
             }
             override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val v = super.getDropDownView(position, convertView, parent) as TextView
-                v.setBackgroundColor(cardColor)
-                v.setTextColor(textPrimary)
+                v.setBackgroundColor(colorSurface)
+                v.setTextColor(colorWhite)
                 v.setPadding(dp(12), dp(10), dp(12), dp(10))
                 return v
             }
@@ -461,11 +597,11 @@ class MainActivity : AppCompatActivity() {
     private fun refreshPresetButtonStyles() {
         presetButtons.forEach { (name, btn) ->
             if (name == activePresetName) {
-                btn.background = pillDrawable(accentCyan, accentCyan)
-                btn.setTextColor(Color.parseColor("#082F49"))
+                btn.background = pillDrawable(colorGreen, colorGreen)
+                btn.setTextColor(colorBlack)
             } else {
-                btn.background = pillDrawable(cardColor, Color.parseColor("#334155"))
-                btn.setTextColor(textSecondary)
+                btn.background = pillDrawable(colorSurface, colorWhite)
+                btn.setTextColor(colorWhite)
             }
         }
     }
@@ -538,8 +674,8 @@ class MainActivity : AppCompatActivity() {
     private fun showSavePresetDialog() {
         val input = EditText(this).apply {
             hint = "مثال: سماعتي - رومات"
-            setTextColor(textPrimary)
-            setHintTextColor(textSecondary)
+            setTextColor(colorWhite)
+            setHintTextColor(colorYellow)
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
 
@@ -578,7 +714,7 @@ class MainActivity : AppCompatActivity() {
     private fun cardDrawable(fill: Int, accent: Int) = GradientDrawable().apply {
         setColor(fill)
         cornerRadius = dp(14).toFloat()
-        setStroke(dp(1), Color.argb(90, Color.red(accent), Color.green(accent), Color.blue(accent)))
+        setStroke(dp(1), accent)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -615,6 +751,9 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, EqualizerService::class.java).apply {
             action = EqualizerService.ACTION_APPLY_EQ
             putExtra(EqualizerService.EXTRA_BANDS_DB, bands)
+            putExtra(EqualizerService.EXTRA_BASS_STRENGTH, bassStrength)
+            putExtra(EqualizerService.EXTRA_VIRTUALIZER_STRENGTH, virtualizerStrength)
+            putExtra(EqualizerService.EXTRA_LOUDNESS_GAIN_MB, loudnessGainMb)
         }
 
         if (startServiceFirst) {
@@ -624,15 +763,15 @@ class MainActivity : AppCompatActivity() {
                 startService(intent)
             }
             statusText.text = "Applied"
-            statusText.setTextColor(accentGreen)
+            statusText.setTextColor(colorGreen)
         } else {
             try {
                 startService(intent)
                 statusText.text = "Custom"
-                statusText.setTextColor(accentCyan)
+                statusText.setTextColor(colorYellow)
             } catch (_: Exception) {
                 statusText.text = "Start first"
-                statusText.setTextColor(accentAmber)
+                statusText.setTextColor(colorYellow)
             }
         }
     }
@@ -737,6 +876,9 @@ class MainActivity : AppCompatActivity() {
     class EqualizerService : Service() {
         private var equalizer: Equalizer? = null
         private var dynamics: DynamicsProcessing? = null
+        private var bassBoost: BassBoost? = null
+        private var virtualizer: Virtualizer? = null
+        private var loudnessEnhancer: LoudnessEnhancer? = null
         private var currentBands = FloatArray(10) { 0f }
 
         private val bandFreqsHz = intArrayOf(
@@ -755,6 +897,10 @@ class MainActivity : AppCompatActivity() {
                 currentBands = bands
                 applyEqBands(currentBands)
             }
+            val bass = intent?.getIntExtra(EXTRA_BASS_STRENGTH, 500) ?: 500
+            val virt = intent?.getIntExtra(EXTRA_VIRTUALIZER_STRENGTH, 350) ?: 350
+            val loud = intent?.getIntExtra(EXTRA_LOUDNESS_GAIN_MB, 600) ?: 600
+            applyExtraEffects(bass, virt, loud)
             return START_STICKY
         }
 
@@ -779,6 +925,58 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     dynamics = null
                 }
+            }
+
+            try {
+                bassBoost = BassBoost(0, 0).apply { enabled = true }
+            } catch (_: Exception) {
+                bassBoost = null
+            }
+
+            try {
+                virtualizer = Virtualizer(0, 0).apply { enabled = true }
+            } catch (_: Exception) {
+                virtualizer = null
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                try {
+                    loudnessEnhancer = LoudnessEnhancer(0).apply { enabled = true }
+                } catch (_: Exception) {
+                    loudnessEnhancer = null
+                }
+            }
+        }
+
+        private fun applyExtraEffects(bass: Int, virt: Int, loud: Int) {
+            try {
+                bassBoost?.let {
+                    it.enabled = bass > 0
+                    if (bass > 0 && it.strengthSupported) {
+                        it.setStrength(bass.coerceIn(0, 1000).toShort())
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            try {
+                virtualizer?.let {
+                    it.enabled = virt > 0
+                    if (virt > 0 && it.strengthSupported) {
+                        it.setStrength(virt.coerceIn(0, 1000).toShort())
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            try {
+                loudnessEnhancer?.let {
+                    it.enabled = loud > 0
+                    if (loud > 0) {
+                        it.setTargetGain(loud.coerceIn(0, 2000))
+                    }
+                }
+            } catch (_: Exception) {
             }
         }
 
@@ -838,6 +1036,9 @@ class MainActivity : AppCompatActivity() {
         override fun onDestroy() {
             equalizer?.release()
             dynamics?.release()
+            bassBoost?.release()
+            virtualizer?.release()
+            loudnessEnhancer?.release()
             super.onDestroy()
         }
 
@@ -846,6 +1047,9 @@ class MainActivity : AppCompatActivity() {
         companion object {
             const val ACTION_APPLY_EQ = "com.example.equalizer.APPLY_EQ"
             const val EXTRA_BANDS_DB = "extra_bands_db"
+            const val EXTRA_BASS_STRENGTH = "extra_bass_strength"
+            const val EXTRA_VIRTUALIZER_STRENGTH = "extra_virtualizer_strength"
+            const val EXTRA_LOUDNESS_GAIN_MB = "extra_loudness_gain_mb"
         }
     }
 }
