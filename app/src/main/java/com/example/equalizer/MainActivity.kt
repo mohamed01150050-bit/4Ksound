@@ -1,6 +1,7 @@
 package com.example.equalizer
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,19 +18,25 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.widget.Button
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class EqPreset10(
     val name: String,
-    val bandsDb: List<Float>
+    val bandsDb: List<Float>,
+    val isCustom: Boolean = false
 )
 
 class MainActivity : AppCompatActivity() {
@@ -50,34 +57,44 @@ class MainActivity : AppCompatActivity() {
     private val accentIndigo = Color.parseColor("#818CF8")
 
     private lateinit var statusText: TextView
+    private lateinit var presetsLabel: TextView
+    private lateinit var presetsRow: LinearLayout
     private val seekBars = mutableListOf<SeekBar>()
     private val valueTexts = mutableListOf<TextView>()
     private val presetButtons = mutableListOf<Pair<String, Button>>()
+
     private var activePresetName: String? = null
     private var isUpdatingSliders = false
-    private var presets: List<EqPreset10> = emptyList()
+    private var presets: MutableList<EqPreset10> = mutableListOf()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
 
-        presets = loadPresets()
+        presets = loadAllPresets().toMutableList()
+        val prefs = getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
         val savedBands = loadSavedBands() ?: presets.firstOrNull()?.bandsDb ?: List(10) { 0f }
-        activePresetName = getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
-            .getString("active_preset", presets.firstOrNull()?.name)
+        activePresetName = prefs.getString("active_preset", presets.firstOrNull()?.name)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(bgColor)
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 72, 36, 64)
+            setPadding(36, 48, 36, 72)
             setBackgroundColor(bgColor)
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(36, bars.top + 28, 36, bars.bottom + 56)
+            insets
         }
 
         val title = TextView(this).apply {
             text = "AboGad EQ (10-Band)"
-            textSize = 26f
+            textSize = 28f
             setTextColor(textPrimary)
         }
 
@@ -85,28 +102,70 @@ class MainActivity : AppCompatActivity() {
             text = "Status: Ready"
             textSize = 14f
             setTextColor(accentCyan)
-            setPadding(0, 10, 0, 22)
-        }
-
-        val controlsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 10, 0, 24)
         }
 
         val startBtn = Button(this).apply {
-            text = "Start Service"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 10
-            }
+            text = "START SERVICE"
+            textSize = 16f
+            isAllCaps = false
+            minHeight = 132
             background = pillDrawable(accentGreen, accentGreen)
             setTextColor(Color.parseColor("#052E16"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 14 }
             setOnClickListener { sendEqStateToService(startServiceFirst = true) }
         }
 
+        val saveCustomBtn = Button(this).apply {
+            text = "SAVE CUSTOM PRESET"
+            textSize = 15f
+            isAllCaps = false
+            minHeight = 122
+            background = pillDrawable(cardColor, accentCyan)
+            setTextColor(accentCyan)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 14 }
+            setOnClickListener { showSavePresetDialog() }
+        }
+
+        val resetBtn = Button(this).apply {
+            text = "RESET (0 dB)"
+            textSize = 15f
+            isAllCaps = false
+            minHeight = 122
+            background = pillDrawable(cardColor, accentAmber)
+            setTextColor(accentAmber)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 14 }
+            setOnClickListener {
+                val flat = List(10) { 0f }
+                activePresetName = "Flat"
+                prefs.edit().putString("active_preset", "Flat").apply()
+                applyBandsToUi(flat)
+                saveBands(flat)
+                refreshPresetStyles()
+                sendEqStateToService(startServiceFirst = true)
+            }
+        }
+
         val stopBtn = Button(this).apply {
-            text = "Stop"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.65f)
+            text = "STOP SERVICE"
+            textSize = 15f
+            isAllCaps = false
+            minHeight = 122
             background = pillDrawable(cardColor, accentRed)
             setTextColor(accentRed)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener {
                 stopService(Intent(this@MainActivity, EqualizerService::class.java))
                 statusText.text = "Status: Service stopped"
@@ -114,10 +173,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        controlsRow.addView(startBtn)
-        controlsRow.addView(stopBtn)
-
-        val presetsLabel = TextView(this).apply {
+        presetsLabel = TextView(this).apply {
             text = "Presets (${presets.size})"
             textSize = 18f
             setTextColor(textPrimary)
@@ -127,38 +183,17 @@ class MainActivity : AppCompatActivity() {
         val presetsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
         }
-        val presetsRow = LinearLayout(this).apply {
+        presetsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-
-        presets.forEach { preset ->
-            val btn = Button(this).apply {
-                text = preset.name
-                isAllCaps = false
-                setPadding(36, 18, 36, 18)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = 12 }
-                setOnClickListener {
-                    activePresetName = preset.name
-                    getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
-                        .edit().putString("active_preset", preset.name).apply()
-                    applyBandsToUi(preset.bandsDb)
-                    saveBands(preset.bandsDb)
-                    refreshPresetStyles()
-                    sendEqStateToService(startServiceFirst = true)
-                }
-            }
-            presetButtons.add(preset.name to btn)
-            presetsRow.addView(btn)
-        }
         presetsScroll.addView(presetsRow)
-        refreshPresetStyles()
 
         root.addView(title)
         root.addView(statusText)
-        root.addView(controlsRow)
+        root.addView(startBtn)
+        root.addView(saveCustomBtn)
+        root.addView(resetBtn)
+        root.addView(stopBtn)
         root.addView(presetsLabel)
         root.addView(presetsScroll)
 
@@ -171,7 +206,7 @@ class MainActivity : AppCompatActivity() {
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(24, 18, 24, 18)
+                setPadding(24, 20, 24, 20)
                 background = cardDrawable(cardColor, bandColor)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -194,7 +229,7 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 8 }
+                ).apply { topMargin = 10 }
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                         if (!fromUser || isUpdatingSliders) return
@@ -218,8 +253,92 @@ class MainActivity : AppCompatActivity() {
             root.addView(card)
         }
 
+        rebuildPresetButtons()
         scroll.addView(root)
         setContentView(scroll)
+    }
+
+    private fun showSavePresetDialog() {
+        val input = EditText(this).apply {
+            hint = "مثال: سماعتي - رومات"
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
+            setPadding(36, 28, 36, 28)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("حفظ بروفيل جديد")
+            .setMessage("اكتب الاسم اللي تحبه للإعدادات الحالية:")
+            .setView(input)
+            .setPositiveButton("حفظ") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { "My EQ" }
+                val bands = currentBandsFromUi().toList()
+                val existingIndex = presets.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+                val newPreset = EqPreset10(name, bands, isCustom = true)
+                if (existingIndex >= 0) {
+                    presets[existingIndex] = newPreset
+                } else {
+                    presets.add(0, newPreset)
+                }
+                saveCustomPresets(presets.filter { it.isCustom })
+                activePresetName = name
+                getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
+                    .edit().putString("active_preset", name).apply()
+                saveBands(bands)
+                rebuildPresetButtons()
+                sendEqStateToService(startServiceFirst = true)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun rebuildPresetButtons() {
+        presetsRow.removeAllViews()
+        presetButtons.clear()
+        presetsLabel.text = "Presets (${presets.size})"
+
+        presets.forEach { preset ->
+            val btn = Button(this).apply {
+                text = if (preset.isCustom) "${preset.name} ★" else preset.name
+                isAllCaps = false
+                textSize = 14f
+                setPadding(40, 22, 40, 22)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 12 }
+                setOnClickListener {
+                    activePresetName = preset.name
+                    getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
+                        .edit().putString("active_preset", preset.name).apply()
+                    applyBandsToUi(preset.bandsDb)
+                    saveBands(preset.bandsDb)
+                    refreshPresetStyles()
+                    sendEqStateToService(startServiceFirst = true)
+                }
+                if (preset.isCustom) {
+                    setOnLongClickListener {
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("حذف البروفيل")
+                            .setMessage("تحذف \"${preset.name}\"؟")
+                            .setPositiveButton("حذف") { _, _ ->
+                                presets.removeAll { it.isCustom && it.name == preset.name }
+                                saveCustomPresets(presets.filter { it.isCustom })
+                                if (activePresetName == preset.name) {
+                                    activePresetName = presets.firstOrNull()?.name
+                                }
+                                rebuildPresetButtons()
+                            }
+                            .setNegativeButton("إلغاء", null)
+                            .show()
+                        true
+                    }
+                }
+            }
+            presetButtons.add(preset.name to btn)
+            presetsRow.addView(btn)
+        }
+        refreshPresetStyles()
     }
 
     private fun refreshPresetStyles() {
@@ -318,8 +437,40 @@ class MainActivity : AppCompatActivity() {
         return parts.mapNotNull { it.toFloatOrNull() }.takeIf { it.size == bandLabels.size }
     }
 
-    private fun loadPresets(): List<EqPreset10> {
+    private fun saveCustomPresets(customs: List<EqPreset10>) {
+        val arr = JSONArray()
+        customs.forEach { preset ->
+            val obj = JSONObject().apply {
+                put("name", preset.name)
+                put("bandsDb", JSONArray(preset.bandsDb))
+            }
+            arr.put(obj)
+        }
+        getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
+            .edit().putString("custom_presets_json", arr.toString()).apply()
+    }
+
+    private fun loadCustomPresets(): List<EqPreset10> {
+        val raw = getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
+            .getString("custom_presets_json", null) ?: return emptyList()
         return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<EqPreset10>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val name = obj.optString("name", "Custom ${i + 1}")
+                val bandsArr = obj.optJSONArray("bandsDb") ?: continue
+                val bands = List(bandLabels.size) { idx -> bandsArr.optDouble(idx, 0.0).toFloat() }
+                list.add(EqPreset10(name, bands, isCustom = true))
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun loadAllPresets(): List<EqPreset10> {
+        val base = try {
             val raw = assets.open("eq_presets.json").bufferedReader().use { it.readText() }
             val arr = JSONObject(raw).getJSONArray("presets")
             val list = mutableListOf<EqPreset10>()
@@ -332,12 +483,13 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     List(bandLabels.size) { 0f }
                 }
-                list.add(EqPreset10(name, bands))
+                list.add(EqPreset10(name, bands, isCustom = false))
             }
             if (list.isEmpty()) defaultPresets() else list
         } catch (_: Exception) {
             defaultPresets()
         }
+        return loadCustomPresets() + base
     }
 
     private fun defaultPresets() = listOf(
