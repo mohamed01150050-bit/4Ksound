@@ -15,20 +15,42 @@ jobs:
         run: |
           python3 -m pip install --quiet pillow
           python3 - <<'EOF'
-          from PIL import Image
-          import os, shutil
+          from PIL import Image, ImageOps
+          import os, shutil, glob
 
           src = "app_icon.png"
           if not os.path.exists(src):
               raise SystemExit("app_icon.png not found in repo root")
 
-          img = Image.open(src).convert("RGBA")
           res_root = "app/src/main/res"
 
-          # Remove XML adaptive-icon overrides if they point to old drawables
+          # Remove adaptive XML overrides and old mipmap launcher files
           anydpi = os.path.join(res_root, "mipmap-anydpi-v26")
           if os.path.isdir(anydpi):
               shutil.rmtree(anydpi)
+
+          for pattern in ("mipmap-*/ic_launcher*", "mipmap-anydpi*/ic_launcher*"):
+              for old_file in glob.glob(os.path.join(res_root, pattern)):
+                  try:
+                      os.remove(old_file)
+                  except OSError:
+                      pass
+
+          raw = Image.open(src).convert("RGBA")
+          # Square crop + safe inner margin to avoid launcher zoom/droste clipping
+          side = min(raw.size)
+          left = (raw.width - side) // 2
+          top = (raw.height - side) // 2
+          square = raw.crop((left, top, left + side, top + side))
+
+          canvas_size = 1024
+          inner_size = int(canvas_size * 0.72)
+          inner = square.resize((inner_size, inner_size), Image.Resampling.LANCZOS)
+
+          bg_color = square.getpixel((0, 0))
+          base_icon = Image.new("RGBA", (canvas_size, canvas_size), bg_color)
+          offset = (canvas_size - inner_size) // 2
+          base_icon.paste(inner, (offset, offset), inner)
 
           sizes = {
               "mipmap-mdpi": 48,
@@ -40,13 +62,13 @@ jobs:
           for folder, size in sizes.items():
               out_dir = os.path.join(res_root, folder)
               os.makedirs(out_dir, exist_ok=True)
-              resized = img.resize((size, size), Image.Resampling.LANCZOS)
+              resized = base_icon.resize((size, size), Image.Resampling.LANCZOS)
               resized.save(os.path.join(out_dir, "ic_launcher.png"))
               resized.save(os.path.join(out_dir, "ic_launcher_round.png"))
 
           fg_dir = os.path.join(res_root, "mipmap-xxxhdpi")
           os.makedirs(fg_dir, exist_ok=True)
-          img.resize((432, 432), Image.Resampling.LANCZOS).save(
+          base_icon.resize((432, 432), Image.Resampling.LANCZOS).save(
               os.path.join(fg_dir, "ic_launcher_foreground.png")
           )
           EOF
