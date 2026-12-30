@@ -18,11 +18,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -39,8 +44,8 @@ data class EqPreset10(
 class MainActivity : AppCompatActivity() {
 
     private val bandLabels = listOf(
-        "31Hz", "62Hz", "125Hz", "250Hz", "500Hz",
-        "1kHz", "2kHz", "4kHz", "8kHz", "16kHz"
+        "31", "62", "125", "250", "500",
+        "1k", "2k", "4k", "8k", "16k"
     )
 
     private val bgColor = Color.parseColor("#0F172A")
@@ -54,14 +59,12 @@ class MainActivity : AppCompatActivity() {
     private val accentIndigo = Color.parseColor("#818CF8")
 
     private lateinit var statusText: TextView
-    private lateinit var presetsLabel: TextView
-    private lateinit var presetsRow: LinearLayout
+    private lateinit var presetSpinner: Spinner
     private val seekBars = mutableListOf<SeekBar>()
     private val valueTexts = mutableListOf<TextView>()
-    private val presetButtons = mutableListOf<Pair<String, Button>>()
 
     private var activePresetName: String? = null
-    private var isUpdatingSliders = false
+    private var isUpdatingUi = false
     private var presets: MutableList<EqPreset10> = mutableListOf()
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -75,82 +78,141 @@ class MainActivity : AppCompatActivity() {
         val savedBands = loadSavedBands() ?: presets.firstOrNull()?.bandsDb ?: List(10) { 0f }
         activePresetName = prefs.getString("active_preset", presets.firstOrNull()?.name)
 
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(bgColor)
-        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(42), dp(12), dp(20))
+            setPadding(dp(10), dp(42), dp(10), dp(18))
             setBackgroundColor(bgColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // Top Bar: Title + Status
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
         }
 
         val title = TextView(this).apply {
-            text = "AboGad EQ (10-Band)"
-            textSize = 22f
+            text = "AboGad EQ"
+            textSize = 20f
             setTextColor(textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         statusText = TextView(this).apply {
-            text = "Status: Ready"
+            text = "Ready"
             textSize = 12f
             setTextColor(accentCyan)
-            setPadding(0, dp(2), 0, dp(8))
         }
 
-        fun ctrlBtn(label: String, fill: Int, stroke: Int, textCol: Int, onClick: () -> Unit) =
+        headerRow.addView(title)
+        headerRow.addView(statusText)
+
+        // Controls Row: Start / Stop / Reset / Save
+        val controlsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(42)
+            ).apply { bottomMargin = dp(10) }
+        }
+
+        fun miniBtn(label: String, fill: Int, stroke: Int, textCol: Int, marginEndDp: Int = 6, onClick: () -> Unit) =
             Button(this).apply {
                 text = label
-                textSize = 12f
+                textSize = 11f
                 isAllCaps = false
+                setPadding(dp(4), 0, dp(4), 0)
                 background = pillDrawable(fill, stroke)
                 setTextColor(textCol)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(42)
-                ).apply { bottomMargin = dp(6) }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginEnd = dp(marginEndDp)
+                }
                 setOnClickListener { onClick() }
             }
 
-        val startBtn = ctrlBtn("START SERVICE", accentGreen, accentGreen, Color.parseColor("#052E16")) {
+        controlsRow.addView(miniBtn("Start", accentGreen, accentGreen, Color.parseColor("#052E16")) {
             sendEqStateToService(startServiceFirst = true)
-        }
-        val saveCustomBtn = ctrlBtn("SAVE CUSTOM PRESET", cardColor, accentCyan, accentCyan) {
+        })
+        controlsRow.addView(miniBtn("Save", cardColor, accentCyan, accentCyan) {
             showSavePresetDialog()
-        }
-        val resetBtn = ctrlBtn("RESET (0 dB)", cardColor, accentAmber, accentAmber) {
+        })
+        controlsRow.addView(miniBtn("Reset", cardColor, accentAmber, accentAmber) {
             val flat = List(10) { 0f }
             activePresetName = "Flat"
             prefs.edit().putString("active_preset", "Flat").apply()
             applyBandsToUi(flat)
             saveBands(flat)
-            refreshPresetStyles()
+            refreshSpinner()
             sendEqStateToService(startServiceFirst = true)
-        }
-        val stopBtn = ctrlBtn("STOP SERVICE", cardColor, accentRed, accentRed) {
+        })
+        controlsRow.addView(miniBtn("Stop", cardColor, accentRed, accentRed, 0) {
             stopService(Intent(this@MainActivity, EqualizerService::class.java))
-            statusText.text = "Status: Service stopped"
+            statusText.text = "Stopped"
             statusText.setTextColor(accentRed)
+        })
+
+        // Preset Dropdown Row (like "تخصيص 2")
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardDrawable(cardColor, accentCyan)
+            setPadding(dp(10), dp(4), dp(6), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { bottomMargin = dp(12) }
         }
 
-        presetsLabel = TextView(this).apply {
-            text = "Presets (${presets.size})"
-            textSize = 14f
-            setTextColor(textPrimary)
-            setPadding(0, dp(6), 0, dp(6))
+        presetSpinner = Spinner(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
         }
 
-        presetsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val deleteCustomBtn = Button(this).apply {
+            text = "حذف"
+            textSize = 11f
+            isAllCaps = false
+            background = pillDrawable(bgColor, accentRed)
+            setTextColor(accentRed)
+            layoutParams = LinearLayout.LayoutParams(dp(54), dp(32))
+            setOnClickListener {
+                val selected = presets.find { it.name == activePresetName }
+                if (selected != null && selected.isCustom) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("حذف البروفيل")
+                        .setMessage("تحذف \"${selected.name}\"؟")
+                        .setPositiveButton("حذف") { _, _ ->
+                            presets.removeAll { it.isCustom && it.name == selected.name }
+                            saveCustomPresets(presets.filter { it.isCustom })
+                            activePresetName = presets.firstOrNull()?.name
+                            refreshSpinner()
+                        }
+                        .setNegativeButton("إلغاء", null)
+                        .show()
+                }
+            }
         }
 
-        root.addView(title)
-        root.addView(statusText)
-        root.addView(startBtn)
-        root.addView(saveCustomBtn)
-        root.addView(resetBtn)
-        root.addView(stopBtn)
-        root.addView(presetsLabel)
-        root.addView(presetsRow)
+        presetRow.addView(presetSpinner)
+        presetRow.addView(deleteCustomBtn)
+
+        // 10 Vertical Equalizer Columns
+        val eqContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = cardDrawable(cardColor, accentIndigo)
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
 
         for (i in bandLabels.indices) {
             val bandColor = when {
@@ -159,69 +221,67 @@ class MainActivity : AppCompatActivity() {
                 else -> accentIndigo
             }
 
-            val card = LinearLayout(this).apply {
+            val col = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                background = cardDrawable(cardColor, bandColor)
+                gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
+                    0,
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(5) }
-            }
-
-            val topRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                    1f
+                )
             }
 
             val initialDb = savedBands.getOrElse(i) { 0f }
-            val tv = TextView(this).apply {
-                text = "${bandLabels[i]}: ${formatDb(initialDb)} dB"
-                textSize = 12f
-                setTextColor(textPrimary)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
 
-            val minusBtn = Button(this).apply {
-                text = "▼"
-                textSize = 11f
-                setPadding(0, 0, 0, 0)
-                background = pillDrawable(bgColor, bandColor)
-                setTextColor(bandColor)
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(28)).apply { marginEnd = dp(6) }
-                setOnClickListener { stepBand(i, -0.5f) }
-            }
-
-            val plusBtn = Button(this).apply {
+            val upBtn = Button(this).apply {
                 text = "▲"
-                textSize = 11f
+                textSize = 10f
                 setPadding(0, 0, 0, 0)
                 background = pillDrawable(bgColor, bandColor)
                 setTextColor(bandColor)
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(28))
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                    bottomMargin = dp(4)
+                }
                 setOnClickListener { stepBand(i, +0.5f) }
             }
 
-            topRow.addView(tv)
-            topRow.addView(minusBtn)
-            topRow.addView(plusBtn)
+            val valTv = TextView(this).apply {
+                text = formatDb(initialDb)
+                textSize = 10f
+                gravity = Gravity.CENTER
+                setTextColor(textPrimary)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(20)
+                ).apply { bottomMargin = dp(4) }
+            }
+
+            // Vertical SeekBar inside FrameLayout
+            val sliderHolder = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            }
 
             val sb = SeekBar(this).apply {
                 max = 240
                 progress = dbToProgress(initialDb)
+                rotation = -90f
                 progressTintList = ColorStateList.valueOf(bandColor)
                 thumbTintList = ColorStateList.valueOf(textPrimary)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(24)
-                ).apply { topMargin = dp(2) }
+                layoutParams = FrameLayout.LayoutParams(
+                    dp(260),
+                    dp(40),
+                    Gravity.CENTER
+                )
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                        if (!fromUser || isUpdatingSliders) return
+                        if (!fromUser || isUpdatingUi) return
                         val db = progressToDb(progress)
-                        tv.text = "${bandLabels[i]}: ${formatDb(db)} dB"
+                        valTv.text = formatDb(db)
                         activePresetName = "Custom"
-                        refreshPresetStyles()
                         val current = currentBandsFromUi()
                         saveBands(current)
                         sendEqStateToService(startServiceFirst = false)
@@ -231,28 +291,95 @@ class MainActivity : AppCompatActivity() {
                 })
             }
 
-            card.addView(topRow)
-            card.addView(sb)
-            valueTexts.add(tv)
+            sliderHolder.addView(sb)
+
+            val downBtn = Button(this).apply {
+                text = "▼"
+                textSize = 10f
+                setPadding(0, 0, 0, 0)
+                background = pillDrawable(bgColor, bandColor)
+                setTextColor(bandColor)
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                    topMargin = dp(4)
+                    bottomMargin = dp(4)
+                }
+                setOnClickListener { stepBand(i, -0.5f) }
+            }
+
+            val labelTv = TextView(this).apply {
+                text = bandLabels[i]
+                textSize = 10f
+                gravity = Gravity.CENTER
+                setTextColor(textSecondary)
+            }
+
+            col.addView(upBtn)
+            col.addView(valTv)
+            col.addView(sliderHolder)
+            col.addView(downBtn)
+            col.addView(labelTv)
+
+            valueTexts.add(valTv)
             seekBars.add(sb)
-            root.addView(card)
+            eqContainer.addView(col)
         }
 
-        rebuildPresetButtons()
-        scroll.addView(root)
-        setContentView(scroll)
+        root.addView(headerRow)
+        root.addView(controlsRow)
+        root.addView(presetRow)
+        root.addView(eqContainer)
+
+        setContentView(root)
+        refreshSpinner()
+    }
+
+    private fun refreshSpinner() {
+        isUpdatingUi = true
+        val names = presets.map { if (it.isCustom) "${it.name} ★" else it.name }
+        val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, names) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getView(position, convertView, parent) as TextView
+                v.setTextColor(textPrimary)
+                v.textSize = 14f
+                return v
+            }
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getDropDownView(position, convertView, parent) as TextView
+                v.setBackgroundColor(cardColor)
+                v.setTextColor(textPrimary)
+                v.setPadding(dp(12), dp(10), dp(12), dp(10))
+                return v
+            }
+        }
+        presetSpinner.adapter = adapter
+        val idx = presets.indexOfFirst { it.name == activePresetName }.coerceAtLeast(0)
+        presetSpinner.setSelection(idx, false)
+
+        presetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (isUpdatingUi) return
+                val preset = presets.getOrNull(position) ?: return
+                activePresetName = preset.name
+                getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
+                    .edit().putString("active_preset", preset.name).apply()
+                applyBandsToUi(preset.bandsDb)
+                saveBands(preset.bandsDb)
+                sendEqStateToService(startServiceFirst = true)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        isUpdatingUi = false
     }
 
     private fun stepBand(index: Int, deltaDb: Float) {
         val currentDb = progressToDb(seekBars[index].progress)
         val nextDb = (currentDb + deltaDb).coerceIn(-12f, 12f)
-        isUpdatingSliders = true
+        isUpdatingUi = true
         seekBars[index].progress = dbToProgress(nextDb)
-        valueTexts[index].text = "${bandLabels[index]}: ${formatDb(nextDb)} dB"
-        isUpdatingSliders = false
+        valueTexts[index].text = formatDb(nextDb)
+        isUpdatingUi = false
 
         activePresetName = "Custom"
-        refreshPresetStyles()
         val current = currentBandsFromUi()
         saveBands(current)
         sendEqStateToService(startServiceFirst = false)
@@ -285,90 +412,11 @@ class MainActivity : AppCompatActivity() {
                 getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
                     .edit().putString("active_preset", name).apply()
                 saveBands(bands)
-                rebuildPresetButtons()
+                refreshSpinner()
                 sendEqStateToService(startServiceFirst = true)
             }
             .setNegativeButton("إلغاء", null)
             .show()
-    }
-
-    private fun rebuildPresetButtons() {
-        presetsRow.removeAllViews()
-        presetButtons.clear()
-        presetsLabel.text = "Presets (${presets.size})"
-
-        var currentRow: LinearLayout? = null
-
-        presets.forEachIndexed { index, preset ->
-            if (index % 2 == 0) {
-                currentRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) }
-                }
-                presetsRow.addView(currentRow)
-            }
-
-            val btn = Button(this).apply {
-                text = if (preset.isCustom) "${preset.name} ★" else preset.name
-                isAllCaps = false
-                textSize = 12f
-                maxLines = 1
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    dp(38),
-                    1f
-                ).apply {
-                    if (index % 2 == 0) marginEnd = dp(6)
-                }
-                setOnClickListener {
-                    activePresetName = preset.name
-                    getSharedPreferences("abogad_eq_prefs", Context.MODE_PRIVATE)
-                        .edit().putString("active_preset", preset.name).apply()
-                    applyBandsToUi(preset.bandsDb)
-                    saveBands(preset.bandsDb)
-                    refreshPresetStyles()
-                    sendEqStateToService(startServiceFirst = true)
-                }
-                if (preset.isCustom) {
-                    setOnLongClickListener {
-                        AlertDialog.Builder(this@MainActivity)
-                            .setTitle("حذف البروفيل")
-                            .setMessage("تحذف \"${preset.name}\"؟")
-                            .setPositiveButton("حذف") { _, _ ->
-                                presets.removeAll { it.isCustom && it.name == preset.name }
-                                saveCustomPresets(presets.filter { it.isCustom })
-                                if (activePresetName == preset.name) {
-                                    activePresetName = presets.firstOrNull()?.name
-                                }
-                                rebuildPresetButtons()
-                            }
-                            .setNegativeButton("إلغاء", null)
-                            .show()
-                        true
-                    }
-                }
-            }
-            presetButtons.add(preset.name to btn)
-            currentRow?.addView(btn)
-        }
-        refreshPresetStyles()
-    }
-
-    private fun refreshPresetStyles() {
-        presetButtons.forEach { (name, btn) ->
-            val selected = name == activePresetName
-            if (selected) {
-                btn.background = pillDrawable(accentCyan, accentCyan)
-                btn.setTextColor(Color.parseColor("#082F49"))
-            } else {
-                btn.background = pillDrawable(cardColor, Color.parseColor("#334155"))
-                btn.setTextColor(textSecondary)
-            }
-        }
     }
 
     private fun pillDrawable(fill: Int, stroke: Int) = GradientDrawable().apply {
@@ -403,13 +451,13 @@ class MainActivity : AppCompatActivity() {
         FloatArray(bandLabels.size) { i -> progressToDb(seekBars[i].progress) }
 
     private fun applyBandsToUi(bands: List<Float>) {
-        isUpdatingSliders = true
+        isUpdatingUi = true
         for (i in bandLabels.indices) {
             val db = bands.getOrElse(i) { 0f }.coerceIn(-12f, 12f)
             seekBars[i].progress = dbToProgress(db)
-            valueTexts[i].text = "${bandLabels[i]}: ${formatDb(db)} dB"
+            valueTexts[i].text = formatDb(db)
         }
-        isUpdatingSliders = false
+        isUpdatingUi = false
     }
 
     private fun sendEqStateToService(startServiceFirst: Boolean) {
@@ -425,15 +473,15 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(intent)
             }
-            statusText.text = "Status: Applied (${activePresetName ?: "Custom"})"
+            statusText.text = "Applied"
             statusText.setTextColor(accentGreen)
         } else {
             try {
                 startService(intent)
-                statusText.text = "Status: Updated (Custom)"
+                statusText.text = "Custom"
                 statusText.setTextColor(accentCyan)
             } catch (_: Exception) {
-                statusText.text = "Status: Start service first"
+                statusText.text = "Start first"
                 statusText.setTextColor(accentAmber)
             }
         }
