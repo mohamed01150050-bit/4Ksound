@@ -83,7 +83,7 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(34), dp(8), dp(10))
+            setPadding(dp(8), dp(34), dp(8), dp(12))
             setBackgroundColor(bgColor)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -91,19 +91,28 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Top Bar: Title + Status
+        // Top section (~half screen): Header + Controls + Preset selector
+        val topSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) }
+            ).apply { bottomMargin = dp(10) }
         }
 
         val title = TextView(this).apply {
             text = "AboGad EQ"
-            textSize = 19f
+            textSize = 20f
             setTextColor(textPrimary)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -112,24 +121,24 @@ class MainActivity : AppCompatActivity() {
             text = "Ready"
             textSize = 12f
             setTextColor(accentCyan)
+            setPadding(dp(12), 0, dp(4), 0)
         }
 
         headerRow.addView(title)
         headerRow.addView(statusText)
 
-        // Controls Row: Start / Save / Reset / Stop
         val controlsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(38)
-            ).apply { bottomMargin = dp(6) }
+                dp(42)
+            ).apply { bottomMargin = dp(10) }
         }
 
-        fun miniBtn(label: String, fill: Int, stroke: Int, textCol: Int, marginEndDp: Int = 5, onClick: () -> Unit) =
+        fun miniBtn(label: String, fill: Int, stroke: Int, textCol: Int, marginEndDp: Int = 6, onClick: () -> Unit) =
             Button(this).apply {
                 text = label
-                textSize = 11f
+                textSize = 12f
                 isAllCaps = false
                 setPadding(dp(4), 0, dp(4), 0)
                 background = pillDrawable(fill, stroke)
@@ -161,15 +170,15 @@ class MainActivity : AppCompatActivity() {
             statusText.setTextColor(accentRed)
         })
 
-        // Preset Row without forced default arrow
         val presetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_VERTICAL
             background = cardDrawable(cardColor, accentCyan)
             setPadding(dp(10), dp(2), dp(6), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(38)
+                dp(42)
             ).apply { bottomMargin = dp(8) }
         }
 
@@ -192,7 +201,7 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             background = pillDrawable(bgColor, accentRed)
             setTextColor(accentRed)
-            layoutParams = LinearLayout.LayoutParams(dp(50), dp(28))
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(30))
             setOnClickListener {
                 val selected = presets.find { it.name == activePresetName }
                 if (selected != null && selected.isCustom && selected.name != "Custom") {
@@ -216,7 +225,11 @@ class MainActivity : AppCompatActivity() {
         presetRow.addView(dropdownArrow)
         presetRow.addView(deleteCustomBtn)
 
-        // 10 Vertical Equalizer Columns (expanded to fill bottom of screen)
+        topSection.addView(headerRow)
+        topSection.addView(controlsRow)
+        topSection.addView(presetRow)
+
+        // Bottom section (~half screen): 10 Vertical Equalizer Columns
         val eqContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = cardDrawable(cardColor, accentIndigo)
@@ -224,7 +237,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                1f
+                1.05f
             )
         }
 
@@ -253,21 +266,22 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, 0, 0, 0)
                 background = pillDrawable(bgColor, bandColor)
                 setTextColor(bandColor)
-                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
-                    bottomMargin = dp(3)
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                    bottomMargin = dp(4)
                 }
                 setOnClickListener { stepBand(i, +0.5f) }
             }
 
             val valTv = TextView(this).apply {
                 text = formatDb(initialDb)
-                textSize = 10f
+                textSize = 9.5f
                 gravity = Gravity.CENTER
+                setIncludeFontPadding(false)
                 setTextColor(textPrimary)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     dp(18)
-                ).apply { bottomMargin = dp(2) }
+                ).apply { bottomMargin = dp(4) }
             }
 
             val sliderHolder = FrameLayout(this).apply {
@@ -284,9 +298,10 @@ class MainActivity : AppCompatActivity() {
                 rotation = -90f
                 progressTintList = ColorStateList.valueOf(bandColor)
                 thumbTintList = ColorStateList.valueOf(textPrimary)
+                scaleY = 1.6f
                 layoutParams = FrameLayout.LayoutParams(
-                    dp(380),
-                    dp(56),
+                    dp(210),
+                    dp(64),
                     Gravity.CENTER
                 )
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -312,9 +327,9 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, 0, 0, 0)
                 background = pillDrawable(bgColor, bandColor)
                 setTextColor(bandColor)
-                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
-                    topMargin = dp(3)
-                    bottomMargin = dp(3)
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                    topMargin = dp(4)
+                    bottomMargin = dp(4)
                 }
                 setOnClickListener { stepBand(i, -0.5f) }
             }
@@ -323,6 +338,7 @@ class MainActivity : AppCompatActivity() {
                 text = bandLabels[i]
                 textSize = 10f
                 gravity = Gravity.CENTER
+                setIncludeFontPadding(false)
                 setTextColor(textSecondary)
             }
 
@@ -337,9 +353,7 @@ class MainActivity : AppCompatActivity() {
             eqContainer.addView(col)
         }
 
-        root.addView(headerRow)
-        root.addView(controlsRow)
-        root.addView(presetRow)
+        root.addView(topSection)
         root.addView(eqContainer)
 
         setContentView(root)
