@@ -6,14 +6,18 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.bluetooth.BluetoothA2dp
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
@@ -21,7 +25,9 @@ import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -872,7 +878,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun defaultPresets() = listOf(
-        // Existing 8 presets
         EqPreset10("Flat", List(10) { 0f }),
         EqPreset10("PUBG Footsteps", listOf(1f, 2f, 1.5f, 0f, 2.5f, 4.5f, 5.5f, 6f, 5f, 3.5f)),
         EqPreset10("Cinema Warm", listOf(5f, 4.5f, 3f, 1.5f, 0.5f, 0f, 0.5f, 1.5f, 2f, 1.5f)),
@@ -881,13 +886,9 @@ class MainActivity : AppCompatActivity() {
         EqPreset10("Rock", listOf(4.5f, 3.5f, 1.5f, -0.5f, -1f, 1f, 3f, 4.5f, 5f, 4.5f)),
         EqPreset10("Night Mode", listOf(2f, 1.5f, 0.5f, 0f, 1.5f, 2f, 1f, -1f, -2.5f, -3.5f)),
         EqPreset10("Treble Crisp", listOf(-2.5f, -1.5f, -0.5f, 0f, 1f, 2.5f, 4f, 5.5f, 6.5f, 7f)),
-
-        // Gaming & Competitive (3)
         EqPreset10("PUBG Pro", listOf(-2f, -1f, 0f, 0.5f, 2.5f, 4.5f, 6f, 7f, 6f, 4f)),
         EqPreset10("Gunfire & Direction", listOf(-3f, -2f, -0.5f, 1f, 3f, 5f, 6.5f, 7.5f, 7f, 5.5f)),
         EqPreset10("eFootball Stadium", listOf(4f, 4.5f, 5f, 4f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
-
-        // Music & Wired Earphones (7)
         EqPreset10("Sub-Bass Punch", listOf(9.5f, 8.5f, 5.5f, 2f, 0f, -0.5f, 0.5f, 1.5f, 2f, 1.5f)),
         EqPreset10("Hip-Hop / Trap", listOf(8f, 7f, 4f, 1f, -0.5f, 1f, 2.5f, 4.5f, 5.5f, 4f)),
         EqPreset10("EDM / Club", listOf(7f, 6f, 3.5f, 0f, -1.5f, 0.5f, 3f, 5f, 6f, 5.5f)),
@@ -895,14 +896,10 @@ class MainActivity : AppCompatActivity() {
         EqPreset10("Jazz / Lounge", listOf(3f, 2.5f, 1.5f, 2f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f)),
         EqPreset10("Classical / Orchestra", listOf(3.5f, 3f, 2f, 1f, 1.5f, 2f, 2.5f, 3.5f, 4.5f, 4f)),
         EqPreset10("Pop / Radio", listOf(2.5f, 3f, 2f, 1f, 2.5f, 4f, 4.5f, 4f, 3.5f, 3f)),
-
-        // Movies, Football & Podcasts (4)
         EqPreset10("Match / Commentary", listOf(-2f, -1.5f, 0f, 2.5f, 5f, 6.5f, 6f, 4f, 1.5f, -1f)),
         EqPreset10("Dialogue Boost", listOf(-3f, -2f, -0.5f, 2f, 4.5f, 6f, 6.5f, 5f, 2.5f, 0.5f)),
         EqPreset10("Action Cinema", listOf(8f, 7f, 4.5f, 1.5f, 1f, 2.5f, 3.5f, 4.5f, 5f, 3.5f)),
         EqPreset10("Late Night Soft", listOf(1.5f, 1f, 0.5f, 0f, 1f, 1.5f, 0.5f, -2f, -4f, -5.5f)),
-
-        // Chill (1)
         EqPreset10("Lo-Fi Chill", listOf(4f, 3.5f, 2.5f, 1.5f, 1f, 0.5f, -0.5f, -1.5f, -2.5f, -3.5f))
     )
 
@@ -916,27 +913,78 @@ class MainActivity : AppCompatActivity() {
         private var bassBoost: BassBoost? = null
         private var virtualizer: Virtualizer? = null
         private var loudnessEnhancer: LoudnessEnhancer? = null
+
         private var currentBands = FloatArray(10) { 0f }
+        private var currentBass = 500
+        private var currentVirt = 350
+        private var currentLoud = 600
+        private var receiverRegistered = false
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val rebindRunnable = Runnable {
+            releaseAudioEffects()
+            setupAudioEffects()
+            applyEqBands(currentBands)
+            applyExtraEffects(currentBass, currentVirt, currentLoud)
+        }
 
         private val bandFreqsHz = intArrayOf(
             31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
         )
 
+        private val routeReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                if (
+                    action == AudioManager.ACTION_AUDIO_BECOMING_NOISY ||
+                    action == Intent.ACTION_HEADSET_PLUG ||
+                    action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED ||
+                    action == "android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED"
+                ) {
+                    scheduleRebind()
+                }
+            }
+        }
+
+        private fun scheduleRebind() {
+            mainHandler.removeCallbacks(rebindRunnable)
+            mainHandler.postDelayed(rebindRunnable, 700L)
+        }
+
         override fun onCreate() {
             super.onCreate()
             startForeground(1, buildNotification())
+            registerRouteReceiver()
             setupAudioEffects()
+        }
+
+        private fun registerRouteReceiver() {
+            if (receiverRegistered) return
+            try {
+                val filter = IntentFilter().apply {
+                    addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                    addAction(Intent.ACTION_HEADSET_PLUG)
+                    addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+                    addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED")
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    registerReceiver(routeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    registerReceiver(routeReceiver, filter)
+                }
+                receiverRegistered = true
+            } catch (_: Exception) {
+                receiverRegistered = false
+            }
         }
 
         override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
             if (intent?.action == ACTION_STOP_EQ) {
+                mainHandler.removeCallbacks(rebindRunnable)
                 releaseAudioEffects()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    stopForeground(true)
-                }
+                @Suppress("DEPRECATION")
+                stopForeground(true)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -944,12 +992,16 @@ class MainActivity : AppCompatActivity() {
             val bands = intent?.getFloatArrayExtra(EXTRA_BANDS_DB)
             if (bands != null && bands.size == bandFreqsHz.size) {
                 currentBands = bands
-                applyEqBands(currentBands)
             }
-            val bass = intent?.getIntExtra(EXTRA_BASS_STRENGTH, 500) ?: 500
-            val virt = intent?.getIntExtra(EXTRA_VIRTUALIZER_STRENGTH, 350) ?: 350
-            val loud = intent?.getIntExtra(EXTRA_LOUDNESS_GAIN_MB, 600) ?: 600
-            applyExtraEffects(bass, virt, loud)
+            currentBass = intent?.getIntExtra(EXTRA_BASS_STRENGTH, currentBass) ?: currentBass
+            currentVirt = intent?.getIntExtra(EXTRA_VIRTUALIZER_STRENGTH, currentVirt) ?: currentVirt
+            currentLoud = intent?.getIntExtra(EXTRA_LOUDNESS_GAIN_MB, currentLoud) ?: currentLoud
+
+            if (equalizer == null && bassBoost == null && virtualizer == null && loudnessEnhancer == null) {
+                setupAudioEffects()
+            }
+            applyEqBands(currentBands)
+            applyExtraEffects(currentBass, currentVirt, currentLoud)
             return START_STICKY
         }
 
@@ -1103,6 +1155,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onDestroy() {
+            mainHandler.removeCallbacks(rebindRunnable)
+            if (receiverRegistered) {
+                try {
+                    unregisterReceiver(routeReceiver)
+                } catch (_: Exception) {
+                }
+                receiverRegistered = false
+            }
             releaseAudioEffects()
             super.onDestroy()
         }
