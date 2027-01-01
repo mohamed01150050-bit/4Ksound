@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -20,8 +21,6 @@ import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
-import android.media.audiofx.LoudnessEnhancer
-import android.media.audiofx.Virtualizer
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -35,6 +34,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -176,11 +176,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sliders: EqSlidersView
 
     private var presets: MutableList<EqPreset10> = mutableListOf()
-    private var activePresetName: String = "Flat"
+    private var activePresetName: String = "مسطح"
 
     private var bassStrength = 500
-    private var virtualizerStrength = 350
-    private var loudnessGainMb = 600
 
     private var lastSendTime = 0L
 
@@ -193,10 +191,10 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
 
         presets = loadAllPresets().toMutableList()
-        activePresetName = prefs.getString("active_preset", null) ?: "Flat"
+        activePresetName = prefs.getString("active_preset", null) ?: "مسطح"
+        // A name saved by an older version no longer exists: show it as custom.
+        if (presets.none { it.name == activePresetName }) activePresetName = "Custom"
         bassStrength = prefs.getInt("fx_bass", 500)
-        virtualizerStrength = prefs.getInt("fx_virt", 350)
-        loudnessGainMb = prefs.getInt("fx_loud", 600)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -220,47 +218,42 @@ class MainActivity : AppCompatActivity() {
         powerBtn.textSize = 18f
         root.addView(powerBtn, rowParams(dp(56)))
 
-        val fxRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val bassBtn = button("") {}
-        val virtBtn = button("") {}
-        val loudBtn = button("") {}
-
-        fun syncFx() {
-            bassBtn.text = if (bassStrength > 0) "Bass ${bassStrength / 10}%" else "Bass Off"
-            virtBtn.text = if (virtualizerStrength > 0) "3D ${virtualizerStrength / 10}%" else "3D Off"
-            loudBtn.text = if (loudnessGainMb > 0) "Boost +${loudnessGainMb / 100}dB" else "Boost Off"
-            style(bassBtn, bassStrength > 0)
-            style(virtBtn, virtualizerStrength > 0)
-            style(loudBtn, loudnessGainMb > 0)
+        val bassBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(colorSurface, colorGrey, 16)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-
-        fun fxChanged() {
-            syncFx()
-            prefs.edit()
-                .putInt("fx_bass", bassStrength)
-                .putInt("fx_virt", virtualizerStrength)
-                .putInt("fx_loud", loudnessGainMb)
-                .apply()
-            sendIfRunning()
+        val bassText = TextView(this).apply {
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(colorWhite)
         }
-
-        bassBtn.setOnClickListener {
-            bassStrength = when (bassStrength) { 0 -> 500; 500 -> 1000; else -> 0 }
-            fxChanged()
+        fun showBass() {
+            bassText.text = "البيس: ${bassStrength / 10}%"
         }
-        virtBtn.setOnClickListener {
-            virtualizerStrength = when (virtualizerStrength) { 0 -> 350; 350 -> 800; else -> 0 }
-            fxChanged()
+        val bassBar = SeekBar(this).apply {
+            max = 100
+            progress = bassStrength / 10
+            progressTintList = ColorStateList.valueOf(colorGreen)
+            thumbTintList = ColorStateList.valueOf(colorGreen)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    bassStrength = progress * 10
+                    showBass()
+                    sendThrottled()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    prefs.edit().putInt("fx_bass", bassStrength).apply()
+                    sendIfRunning()
+                }
+            })
         }
-        loudBtn.setOnClickListener {
-            loudnessGainMb = when (loudnessGainMb) { 0 -> 600; 600 -> 1200; else -> 0 }
-            fxChanged()
-        }
-        syncFx()
-        fxRow.addView(bassBtn, cellParams(1f, 8))
-        fxRow.addView(virtBtn, cellParams(1f, 8))
-        fxRow.addView(loudBtn, cellParams(1f, 0))
-        root.addView(fxRow, rowParams(dp(44)))
+        showBass()
+        bassBox.addView(bassText)
+        bassBox.addView(bassBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)))
+        root.addView(bassBox, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
 
         presetBtn = button("") { showPresetList() }
         presetBtn.textSize = 16f
@@ -268,7 +261,7 @@ class MainActivity : AppCompatActivity() {
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(button("حفظ") { showSaveDialog() }, cellParams(1f, 8))
-        actions.addView(button("تصفير") { selectPreset(EqPreset10("Flat", List(BAND_COUNT) { 0f })) }, cellParams(1f, 0))
+        actions.addView(button("تصفير") { selectPreset(EqPreset10("مسطح", List(BAND_COUNT) { 0f })) }, cellParams(1f, 0))
         deleteBtn = button("حذف") { confirmDelete() }
         actions.addView(deleteBtn, cellParams(1f, 0).apply { marginStart = dp(8) })
         root.addView(actions, rowParams(dp(44)))
@@ -285,12 +278,7 @@ class MainActivity : AppCompatActivity() {
                 activePresetName = "Custom"
                 syncPresetButton()
             }
-            // While dragging, send at most about 16 updates a second.
-            val now = SystemClock.uptimeMillis()
-            if (now - lastSendTime > 60) {
-                lastSendTime = now
-                sendIfRunning()
-            }
+            sendThrottled()
         }
         sliders.onDragFinished = { if (activePresetName == "Custom") saveCustom() }
         root.addView(sliders, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -366,11 +354,18 @@ class MainActivity : AppCompatActivity() {
         statusText.setTextColor(if (on) colorGreen else Color.LTGRAY)
     }
 
+    // While dragging, send at most about 16 updates a second.
+    private fun sendThrottled() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSendTime > 60) {
+            lastSendTime = now
+            sendIfRunning()
+        }
+    }
+
     private fun serviceIntent() = Intent(this, EqualizerService::class.java).apply {
         putExtra(EqualizerService.EXTRA_BANDS_DB, sliders.bands())
         putExtra(EqualizerService.EXTRA_BASS_STRENGTH, bassStrength)
-        putExtra(EqualizerService.EXTRA_VIRTUALIZER_STRENGTH, virtualizerStrength)
-        putExtra(EqualizerService.EXTRA_LOUDNESS_GAIN_MB, loudnessGainMb)
     }
 
     private fun sendIfRunning() {
@@ -382,7 +377,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncPresetButton() {
-        presetBtn.text = "النمط:  $activePresetName  ▾"
+        val shown = if (activePresetName == "Custom") "مخصص" else activePresetName
+        presetBtn.text = "النمط:  $shown  ▾"
         val preset = presets.find { it.name == activePresetName }
         deleteBtn.visibility =
             if (preset != null && preset.isCustom && preset.name != "Custom") View.VISIBLE else View.GONE
@@ -416,7 +412,13 @@ class MainActivity : AppCompatActivity() {
     private fun darkDialog() = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
 
     private fun showPresetList() {
-        val names = presets.map { if (it.isCustom) "${it.name} ★" else it.name }.toTypedArray()
+        val names = presets.map {
+            when {
+                it.name == "Custom" -> "مخصص ★"
+                it.isCustom -> "${it.name} ★"
+                else -> it.name
+            }
+        }.toTypedArray()
         val checked = presets.indexOfFirst { it.name == activePresetName }
         darkDialog()
             .setTitle("اختار النمط")
@@ -438,9 +440,9 @@ class MainActivity : AppCompatActivity() {
             .setTitle("حفظ نمط جديد")
             .setView(input)
             .setPositiveButton("حفظ") { _, _ ->
-                var name = input.text.toString().trim().ifEmpty { "My EQ" }
+                var name = input.text.toString().trim().ifEmpty { "نمطي" }
                 // Never overwrite a built-in preset or the automatic "Custom" one.
-                if (name.equals("Custom", true) || presets.any { !it.isCustom && it.name.equals(name, true) }) {
+                if (name.equals("Custom", true) || name == "مخصص" || presets.any { !it.isCustom && it.name.equals(name, true) }) {
                     name = "$name (2)"
                 }
                 val preset = EqPreset10(name, sliders.bands().toList(), isCustom = true)
@@ -461,7 +463,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("حذف") { _, _ ->
                 presets.removeAll { it.isCustom && it.name == name }
                 saveCustomPresets()
-                selectPreset(EqPreset10("Flat", List(BAND_COUNT) { 0f }))
+                selectPreset(EqPreset10("مسطح", List(BAND_COUNT) { 0f }))
             }
             .setNegativeButton("إلغاء", null)
             .show()
@@ -501,42 +503,56 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
 
-        val builtIn = mutableListOf<EqPreset10>()
-        try {
-            val raw = assets.open("eq_presets.json").bufferedReader().use { it.readText() }
-            builtIn.addAll(readPresets(JSONObject(raw).getJSONArray("presets"), false))
-        } catch (_: Exception) {
-        }
-        val names = builtIn.map { it.name.lowercase() }.toSet()
-        builtIn.addAll(defaultPresets().filter { it.name.lowercase() !in names })
-
-        return result + builtIn
+        return result + defaultPresets()
     }
 
     private fun defaultPresets() = listOf(
-        EqPreset10("Flat", List(10) { 0f }),
-        EqPreset10("PUBG Footsteps", listOf(1f, 2f, 1.5f, 0f, 2.5f, 4.5f, 5.5f, 6f, 5f, 3.5f)),
-        EqPreset10("Cinema Warm", listOf(5f, 4.5f, 3f, 1.5f, 0.5f, 0f, 0.5f, 1.5f, 2f, 1.5f)),
-        EqPreset10("Bass Boost", listOf(7.5f, 6.5f, 5f, 3f, 1f, 0f, 0.5f, 1f, 1.5f, 1f)),
-        EqPreset10("Vocal Clarity", listOf(-2f, -1.5f, 0f, 2f, 4.5f, 5.5f, 5f, 3.5f, 2f, 1f)),
-        EqPreset10("Rock", listOf(4.5f, 3.5f, 1.5f, -0.5f, -1f, 1f, 3f, 4.5f, 5f, 4.5f)),
-        EqPreset10("Night Mode", listOf(2f, 1.5f, 0.5f, 0f, 1.5f, 2f, 1f, -1f, -2.5f, -3.5f)),
-        EqPreset10("Treble Crisp", listOf(-2.5f, -1.5f, -0.5f, 0f, 1f, 2.5f, 4f, 5.5f, 6.5f, 7f)),
-        EqPreset10("PUBG Pro", listOf(-2f, -1f, 0f, 0.5f, 2.5f, 4.5f, 6f, 7f, 6f, 4f)),
-        EqPreset10("Gunfire & Direction", listOf(-3f, -2f, -0.5f, 1f, 3f, 5f, 6.5f, 7.5f, 7f, 5.5f)),
-        EqPreset10("eFootball Stadium", listOf(4f, 4.5f, 5f, 4f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
-        EqPreset10("Sub-Bass Punch", listOf(9.5f, 8.5f, 5.5f, 2f, 0f, -0.5f, 0.5f, 1.5f, 2f, 1.5f)),
-        EqPreset10("Hip-Hop / Trap", listOf(8f, 7f, 4f, 1f, -0.5f, 1f, 2.5f, 4.5f, 5.5f, 4f)),
-        EqPreset10("EDM / Club", listOf(7f, 6f, 3.5f, 0f, -1.5f, 0.5f, 3f, 5f, 6f, 5.5f)),
-        EqPreset10("Acoustic / Unplugged", listOf(2f, 2.5f, 2f, 1.5f, 2.5f, 3f, 3.5f, 3f, 2.5f, 2f)),
-        EqPreset10("Jazz / Lounge", listOf(3f, 2.5f, 1.5f, 2f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f)),
-        EqPreset10("Classical / Orchestra", listOf(3.5f, 3f, 2f, 1f, 1.5f, 2f, 2.5f, 3.5f, 4.5f, 4f)),
-        EqPreset10("Pop / Radio", listOf(2.5f, 3f, 2f, 1f, 2.5f, 4f, 4.5f, 4f, 3.5f, 3f)),
-        EqPreset10("Match / Commentary", listOf(-2f, -1.5f, 0f, 2.5f, 5f, 6.5f, 6f, 4f, 1.5f, -1f)),
-        EqPreset10("Dialogue Boost", listOf(-3f, -2f, -0.5f, 2f, 4.5f, 6f, 6.5f, 5f, 2.5f, 0.5f)),
-        EqPreset10("Action Cinema", listOf(8f, 7f, 4.5f, 1.5f, 1f, 2.5f, 3.5f, 4.5f, 5f, 3.5f)),
-        EqPreset10("Late Night Soft", listOf(1.5f, 1f, 0.5f, 0f, 1f, 1.5f, 0.5f, -2f, -4f, -5.5f)),
-        EqPreset10("Lo-Fi Chill", listOf(4f, 3.5f, 2.5f, 1.5f, 1f, 0.5f, -0.5f, -1.5f, -2.5f, -3.5f))
+        EqPreset10("مسطح", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+        EqPreset10("ببجي - خطوات الأقدام", listOf(1f, 2f, 1.5f, 0f, 2.5f, 4.5f, 5.5f, 6f, 5f, 3.5f)),
+        EqPreset10("ببجي - احترافي", listOf(-2f, -1f, 0f, 0.5f, 2.5f, 4.5f, 6f, 7f, 6f, 4f)),
+        EqPreset10("ببجي - ضرب النار والاتجاه", listOf(-3f, -2f, -0.5f, 1f, 3f, 5f, 6.5f, 7.5f, 7f, 5.5f)),
+        EqPreset10("فري فاير", listOf(0f, 0.5f, 0f, 0.5f, 2f, 4f, 6f, 6.5f, 5f, 3f)),
+        EqPreset10("كول أوف ديوتي", listOf(-1f, 0f, 0f, 1f, 2f, 4.5f, 6.5f, 6f, 4.5f, 3f)),
+        EqPreset10("فورتنايت", listOf(-2f, -1f, 0f, 0f, 2f, 4f, 5.5f, 7f, 6f, 4f)),
+        EqPreset10("بيس - ملعب الكورة", listOf(4f, 4.5f, 5f, 4f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
+        EqPreset10("سباق عربيات", listOf(7f, 6f, 4.5f, 2f, 0f, 1f, 2.5f, 3.5f, 3f, 2f)),
+        EqPreset10("تعليق المباريات", listOf(-2f, -1.5f, 0f, 2.5f, 5f, 6.5f, 6f, 4f, 1.5f, -1f)),
+        EqPreset10("بيس قوي", listOf(7.5f, 6.5f, 5f, 3f, 1f, 0f, 0.5f, 1f, 1.5f, 1f)),
+        EqPreset10("بيس عميق", listOf(9.5f, 8.5f, 5.5f, 2f, 0f, -0.5f, 0.5f, 1.5f, 2f, 1.5f)),
+        EqPreset10("بيس جامد جداً", listOf(11f, 10f, 7f, 3f, 0f, 0f, 1f, 2f, 2f, 2f)),
+        EqPreset10("دق العربية", listOf(10f, 9f, 6f, 1f, -1f, 0f, 1.5f, 3f, 4f, 3f)),
+        EqPreset10("مهرجانات", listOf(9f, 8f, 5f, 1.5f, 0f, 2f, 3.5f, 4.5f, 5f, 4f)),
+        EqPreset10("شعبي", listOf(5f, 4f, 2.5f, 1.5f, 2.5f, 3.5f, 4f, 3.5f, 3f, 2f)),
+        EqPreset10("راي", listOf(6f, 5f, 2.5f, 0.5f, 1.5f, 3f, 3.5f, 4f, 4f, 3f)),
+        EqPreset10("طرب", listOf(3f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f, 2f, 1.5f, 1f)),
+        EqPreset10("أغاني عربي", listOf(4f, 3f, 1.5f, 0f, 1.5f, 3f, 3.5f, 3f, 3f, 2.5f)),
+        EqPreset10("خليجي", listOf(5f, 4.5f, 3f, 1f, 1f, 2.5f, 3f, 2.5f, 3f, 2.5f)),
+        EqPreset10("قرآن", listOf(-3f, -2f, 0f, 2f, 3.5f, 4f, 3.5f, 2f, 0f, -1f)),
+        EqPreset10("أناشيد", listOf(-1f, 0f, 1f, 2f, 3.5f, 4f, 3.5f, 2.5f, 2f, 1f)),
+        EqPreset10("أفلام سينما", listOf(5f, 4.5f, 3f, 1.5f, 0.5f, 0f, 0.5f, 1.5f, 2f, 1.5f)),
+        EqPreset10("أفلام أكشن", listOf(8f, 7f, 4.5f, 1.5f, 1f, 2.5f, 3.5f, 4.5f, 5f, 3.5f)),
+        EqPreset10("أفلام رعب", listOf(7f, 6f, 3f, 0f, -1f, 1f, 3f, 5f, 6f, 5f)),
+        EqPreset10("مسلسلات - كلام واضح", listOf(-3f, -2f, -0.5f, 2f, 4.5f, 6f, 6.5f, 5f, 2.5f, 0.5f)),
+        EqPreset10("يوتيوب", listOf(1f, 1f, 0.5f, 1f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
+        EqPreset10("بودكاست وراديو", listOf(-4f, -3f, 0f, 3f, 4f, 4.5f, 3.5f, 2f, 0f, -2f)),
+        EqPreset10("مكالمات - صوت واضح", listOf(-6f, -4f, -1f, 2f, 4f, 5f, 5f, 3f, 0f, -2f)),
+        EqPreset10("صوت المغني", listOf(-2f, -1.5f, 0f, 2f, 4.5f, 5.5f, 5f, 3.5f, 2f, 1f)),
+        EqPreset10("روك", listOf(4.5f, 3.5f, 1.5f, -0.5f, -1f, 1f, 3f, 4.5f, 5f, 4.5f)),
+        EqPreset10("ميتال", listOf(5f, 4f, 2f, -1f, -2f, 0f, 3f, 5f, 6f, 5f)),
+        EqPreset10("بوب", listOf(2.5f, 3f, 2f, 1f, 2.5f, 4f, 4.5f, 4f, 3.5f, 3f)),
+        EqPreset10("راب وتراب", listOf(8f, 7f, 4f, 1f, -0.5f, 1f, 2.5f, 4.5f, 5.5f, 4f)),
+        EqPreset10("حفلات ودي جي", listOf(7f, 6f, 3.5f, 0f, -1.5f, 0.5f, 3f, 5f, 6f, 5.5f)),
+        EqPreset10("ريمكس", listOf(8f, 6.5f, 3f, 0f, -1f, 1f, 3f, 4.5f, 6f, 6f)),
+        EqPreset10("جاز", listOf(3f, 2.5f, 1.5f, 2f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f)),
+        EqPreset10("كلاسيك", listOf(3.5f, 3f, 2f, 1f, 1.5f, 2f, 2.5f, 3.5f, 4.5f, 4f)),
+        EqPreset10("هادي - عزف", listOf(2f, 2.5f, 2f, 1.5f, 2.5f, 3f, 3.5f, 3f, 2.5f, 2f)),
+        EqPreset10("روقان", listOf(4f, 3.5f, 2.5f, 1.5f, 1f, 0.5f, -0.5f, -1.5f, -2.5f, -3.5f)),
+        EqPreset10("وقت النوم", listOf(1.5f, 1f, 0.5f, 0f, 1f, 1.5f, 0.5f, -2f, -4f, -5.5f)),
+        EqPreset10("بالليل", listOf(2f, 1.5f, 0.5f, 0f, 1.5f, 2f, 1f, -1f, -2.5f, -3.5f)),
+        EqPreset10("صوت حاد ونقي", listOf(-2.5f, -1.5f, -0.5f, 0f, 1f, 2.5f, 4f, 5.5f, 6.5f, 7f)),
+        EqPreset10("سماعة صغيرة", listOf(6f, 5f, 4f, 2f, 1f, 1f, 2f, 3f, 4f, 3f)),
+        EqPreset10("سماعة الموبايل", listOf(0f, 1f, 3f, 3f, 2f, 2f, 3f, 4f, 3f, 2f)),
+        EqPreset10("سماعة بلوتوث", listOf(5f, 4f, 2f, 0f, 0f, 1f, 2f, 3f, 4f, 3.5f))
     )
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -563,13 +579,9 @@ class MainActivity : AppCompatActivity() {
         private var equalizer: Equalizer? = null
         private var dynamics: DynamicsProcessing? = null
         private var bassBoost: BassBoost? = null
-        private var virtualizer: Virtualizer? = null
-        private var loudness: LoudnessEnhancer? = null
 
         private var currentBands = FloatArray(BAND_COUNT)
         private var currentBass = 500
-        private var currentVirt = 350
-        private var currentLoud = 600
         private var ready = false
         private var receiverRegistered = false
 
@@ -628,13 +640,9 @@ class MainActivity : AppCompatActivity() {
                 ?: parseBands(saved.getString("bands_csv", null))?.toFloatArray()
                 ?: FloatArray(BAND_COUNT)
             val bass = intent?.getIntExtra(EXTRA_BASS_STRENGTH, 0) ?: saved.getInt("fx_bass", 500)
-            val virt = intent?.getIntExtra(EXTRA_VIRTUALIZER_STRENGTH, 0) ?: saved.getInt("fx_virt", 350)
-            val loud = intent?.getIntExtra(EXTRA_LOUDNESS_GAIN_MB, 0) ?: saved.getInt("fx_loud", 600)
             audio.post {
                 currentBands = bands
                 currentBass = bass
-                currentVirt = virt
-                currentLoud = loud
                 applyAll()
             }
             return START_STICKY
@@ -667,8 +675,6 @@ class MainActivity : AppCompatActivity() {
                 try { equalizer = Equalizer(0, 0) } catch (_: Exception) {}
             }
             try { bassBoost = BassBoost(0, 0) } catch (_: Exception) {}
-            try { virtualizer = Virtualizer(0, 0) } catch (_: Exception) {}
-            try { loudness = LoudnessEnhancer(0) } catch (_: Exception) {}
             ready = true
         }
 
@@ -715,33 +721,15 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (_: Exception) {
             }
-            try {
-                virtualizer?.let {
-                    if (currentVirt > 0 && it.strengthSupported) it.setStrength(currentVirt.toShort())
-                    it.enabled = currentVirt > 0
-                }
-            } catch (_: Exception) {
-            }
-            try {
-                loudness?.let {
-                    if (currentLoud > 0) it.setTargetGain(currentLoud)
-                    it.enabled = currentLoud > 0
-                }
-            } catch (_: Exception) {
-            }
         }
 
         private fun releaseEffects() {
             try { equalizer?.release() } catch (_: Exception) {}
             try { dynamics?.release() } catch (_: Exception) {}
             try { bassBoost?.release() } catch (_: Exception) {}
-            try { virtualizer?.release() } catch (_: Exception) {}
-            try { loudness?.release() } catch (_: Exception) {}
             equalizer = null
             dynamics = null
             bassBoost = null
-            virtualizer = null
-            loudness = null
             ready = false
         }
 
@@ -787,8 +775,6 @@ class MainActivity : AppCompatActivity() {
             var running = false
             const val EXTRA_BANDS_DB = "extra_bands_db"
             const val EXTRA_BASS_STRENGTH = "extra_bass_strength"
-            const val EXTRA_VIRTUALIZER_STRENGTH = "extra_virtualizer_strength"
-            const val EXTRA_LOUDNESS_GAIN_MB = "extra_loudness_gain_mb"
         }
     }
 }
