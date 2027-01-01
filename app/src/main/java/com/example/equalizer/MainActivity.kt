@@ -679,7 +679,7 @@ class MainActivity : AppCompatActivity() {
     private fun showSaveDialog() {
         val input = EditText(this).apply {
             hint = "مثال: سماعتي"
-            setTextColor(colorWhite)
+            setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
         }
         darkDialog()
