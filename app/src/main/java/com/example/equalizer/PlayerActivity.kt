@@ -1,0 +1,903 @@
+package com.example.equalizer
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.MediaPlayer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.MediaStore
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+
+data class Track(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val folder: String,
+    val duration: Int
+)
+
+/** One line in a list: a song, or a group (artist, album, folder). */
+private class Row(val title: String, val sub: String, val icon: String, val onClick: () -> Unit)
+
+private fun timeText(ms: Int): String {
+    val total = ms / 1000
+    return "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
+}
+
+class PlayerActivity : AppCompatActivity() {
+
+    private lateinit var look: Look
+    private var lookIndex = 0
+    private lateinit var frame: FrameLayout
+    private lateinit var titleText: TextView
+    private lateinit var backBtn: Button
+    private lateinit var chips: LinearLayout
+    private lateinit var content: FrameLayout
+    private lateinit var miniBar: LinearLayout
+    private lateinit var miniTitle: TextView
+    private lateinit var miniArtist: TextView
+    private lateinit var miniPlay: Button
+    private val tabButtons = mutableListOf<Button>()
+
+    private var tracks: List<Track> = emptyList()
+    private var tab = 0        // 0 library, 1 folders, 2 me
+    private var chip = 0       // 0 songs, 1 artists, 2 albums
+    private var group: String? = null
+
+    private var overlay: View? = null
+    private var nowTitle: TextView? = null
+    private var nowArtist: TextView? = null
+    private var nowPlay: Button? = null
+    private var nowSeek: SeekBar? = null
+    private var nowTime: TextView? = null
+    private var dragging = false
+
+    private val ui = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            syncPlayer()
+            ui.postDelayed(this, 500L)
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun col(hex: String): Int = Color.parseColor(hex)
+    private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        build()
+        if (savedInstanceState == null) {
+            showSplash()
+            // Start the equalizer again if it was left on.
+            if (prefs.getBoolean("was_on", false) && !MainActivity.EqualizerService.running) {
+                try {
+                    val intent = Intent(this, MainActivity.EqualizerService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+                    else startService(intent)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        askPermissions()
+        loadTracks()
+    }
+
+    // ---- screen
+
+    private fun build() {
+        lookIndex = prefs.getInt("look", 0).coerceIn(0, LOOKS.size - 1)
+        look = LOOKS[lookIndex]
+        overlay = null
+        nowSeek = null
+        tabButtons.clear()
+
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        header.addView(flat("☰", 24f) { showSideMenu() }, LinearLayout.LayoutParams(dp(48), dp(44)))
+        titleText = label("", 22f, look.text).apply { setPadding(dp(10), 0, dp(10), 0) }
+        header.addView(titleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        backBtn = flat("رجوع", 14f) {
+            group = null
+            render()
+        }
+        header.addView(backBtn, LinearLayout.LayoutParams(dp(72), dp(40)))
+        root.addView(header)
+
+        chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(12), 0, dp(12), dp(6))
+        }
+        root.addView(chips)
+
+        content = FrameLayout(this)
+        root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        miniBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(col(look.surface))
+            setPadding(dp(12), dp(6), dp(8), dp(6))
+            visibility = View.GONE
+            setOnClickListener { showNowPlaying() }
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        miniTitle = oneLine(label("", 15f, look.text))
+        miniArtist = oneLine(label("", 12f, look.accent))
+        texts.addView(miniTitle)
+        texts.addView(miniArtist)
+        miniBar.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        miniPlay = flat("▶", 22f) { command(PlayerService.ACTION_TOGGLE) }
+        miniBar.addView(miniPlay, LinearLayout.LayoutParams(dp(52), dp(48)))
+        miniBar.addView(flat("⏭", 20f) { command(PlayerService.ACTION_NEXT) }, LinearLayout.LayoutParams(dp(52), dp(48)))
+        root.addView(miniBar)
+
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(col(look.surface))
+        }
+        listOf("🎵\nالمكتبة", "📁\nمجلدات", "👤\nلي").forEachIndexed { index, name ->
+            val button = flat(name, 13f) {
+                tab = index
+                group = null
+                render()
+            }
+            tabButtons.add(button)
+            tabs.addView(button, LinearLayout.LayoutParams(0, dp(60), 1f))
+        }
+        root.addView(tabs)
+
+        frame = FrameLayout(this).apply {
+            setBackgroundColor(col(look.bg))
+            fitsSystemWindows = true
+        }
+        frame.addView(root)
+        setContentView(frame)
+        paintSystemBars()
+        render()
+    }
+
+    private fun label(text: String, size: Float, color: String) = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(Color.parseColor(color))
+    }
+
+    private fun oneLine(view: TextView): TextView {
+        view.maxLines = 1
+        view.ellipsize = TextUtils.TruncateAt.END
+        return view
+    }
+
+    private fun flat(text: String, size: Float, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        textSize = size
+        isAllCaps = false
+        stateListAnimator = null
+        minWidth = 0
+        minimumWidth = 0
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(0, 0, 0, 0)
+        setBackgroundColor(Color.TRANSPARENT)
+        setTextColor(col(look.text))
+        setOnClickListener { onClick() }
+    }
+
+    private fun card(fill: String, stroke: String) = GradientDrawable().apply {
+        setColor(col(fill))
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(1), col(stroke))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun paintSystemBars() {
+        window.decorView.setBackgroundColor(col(look.bg))
+        window.statusBarColor = col(look.bg)
+        window.navigationBarColor = col(look.surface)
+        window.decorView.systemUiVisibility = if (look.light) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
+    }
+
+    private fun showSplash() {
+        val splash = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(col(look.bg))
+            setOnClickListener { }
+        }
+        splash.addView(label("🎧", 72f, look.accent).apply { gravity = Gravity.CENTER })
+        splash.addView(label("AboGad Music", 30f, look.accent).apply { gravity = Gravity.CENTER })
+        frame.addView(splash)
+        splash.postDelayed({
+            splash.animate().alpha(0f).setDuration(300L).withEndAction { frame.removeView(splash) }
+        }, 900L)
+    }
+
+    private fun render() {
+        titleText.text = group ?: listOf("المكتبة", "مجلدات", "لي")[tab]
+        backBtn.visibility = if (group != null) View.VISIBLE else View.GONE
+        tabButtons.forEachIndexed { index, button ->
+            button.setTextColor(col(if (index == tab) look.accent else look.text))
+        }
+
+        chips.removeAllViews()
+        chips.visibility = if (tab == 0 && group == null) View.VISIBLE else View.GONE
+        listOf("الأغاني", "الفنانين", "الألبومات").forEachIndexed { index, name ->
+            val button = flat(name, 13f) {
+                chip = index
+                render()
+            }
+            if (index == chip) {
+                button.background = card(look.accent, look.accent)
+                button.setTextColor(col(look.onAccent))
+            } else {
+                button.background = card(look.surface, look.line)
+            }
+            chips.addView(button, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+        }
+
+        content.removeAllViews()
+        when {
+            tab == 2 -> content.addView(mePage())
+            !hasAudioPermission() -> content.addView(message("محتاج إذن علشان أقرا أغاني موبايلك. دوس هنا.") { askPermissions() })
+            tracks.isEmpty() -> content.addView(message("مفيش أغاني على الموبايل.") { loadTracks() })
+            tab == 1 -> content.addView(list(if (group == null) groups({ it.folder }, "📁") else songs { it.folder == group }))
+            group != null -> content.addView(list(songs { if (chip == 1) it.artist == group else it.album == group }))
+            chip == 1 -> content.addView(list(groups({ it.artist }, "🎤")))
+            chip == 2 -> content.addView(list(groups({ it.album }, "💿")))
+            else -> content.addView(list(songs { true }))
+        }
+    }
+
+    private fun message(text: String, onClick: () -> Unit) = label(text, 15f, look.text).apply {
+        gravity = Gravity.CENTER
+        setPadding(dp(24), dp(24), dp(24), dp(24))
+        setOnClickListener { onClick() }
+    }
+
+    private fun songs(filter: (Track) -> Boolean): List<Row> {
+        val queue = tracks.filter(filter)
+        return queue.mapIndexed { index, track ->
+            Row(track.title, "${track.artist}  •  ${timeText(track.duration)}", "♪") { play(queue, index) }
+        }
+    }
+
+    private fun groups(key: (Track) -> String, icon: String): List<Row> =
+        tracks.groupBy(key).toList().sortedBy { it.first.lowercase() }.map { (name, list) ->
+            Row(name, "${list.size} أغنية", icon) {
+                group = name
+                render()
+            }
+        }
+
+    // A ListView only builds the lines on screen, so hundreds of songs stay smooth.
+    private fun list(rows: List<Row>): ListView {
+        val view = ListView(this)
+        view.divider = null
+        view.adapter = object : BaseAdapter() {
+            override fun getCount(): Int = rows.size
+            override fun getItem(position: Int): Any = rows[position]
+            override fun getItemId(position: Int): Long = position.toLong()
+
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val line = (convertView as? LinearLayout) ?: LinearLayout(this@PlayerActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(9), dp(16), dp(9))
+                    addView(label("", 22f, look.accent), LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.WRAP_CONTENT))
+                    val texts = LinearLayout(this@PlayerActivity).apply { orientation = LinearLayout.VERTICAL }
+                    texts.addView(oneLine(label("", 15f, look.text)))
+                    texts.addView(oneLine(label("", 12f, look.text).apply { alpha = 0.6f }))
+                    addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                }
+                val row = rows[position]
+                (line.getChildAt(0) as TextView).text = row.icon
+                val texts = line.getChildAt(1) as LinearLayout
+                (texts.getChildAt(0) as TextView).text = row.title
+                (texts.getChildAt(1) as TextView).text = row.sub
+                return line
+            }
+        }
+        view.setOnItemClickListener { _, _, position, _ -> rows[position].onClick() }
+        return view
+    }
+
+    private fun menuItem(text: String, onClick: () -> Unit) = flat(text, 16f, onClick).apply {
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        setPadding(dp(18), 0, dp(18), 0)
+    }
+
+    private fun mePage(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+        }
+        val stats = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = card(look.surface, look.line)
+            setPadding(0, dp(14), 0, dp(14))
+        }
+        listOf(
+            tracks.size to "الأغاني",
+            tracks.map { it.artist }.distinct().size to "الفنانين",
+            tracks.map { it.album }.distinct().size to "الألبومات"
+        ).forEach { (number, name) ->
+            stats.addView(
+                label("$number\n$name", 17f, look.text).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        }
+        box.addView(stats, boxParams())
+
+        val menu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = card(look.surface, look.line)
+        }
+        menuEntries().forEach { (name, action) ->
+            menu.addView(menuItem(name, action), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)))
+        }
+        box.addView(menu, boxParams())
+        return ScrollView(this).apply { addView(box) }
+    }
+
+    private fun boxParams() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply { bottomMargin = dp(12) }
+
+    private fun menuEntries(): List<Pair<String, () -> Unit>> = listOf(
+        "🎚  ضبط الصوت" to { openEq("") },
+        "⏰  مؤقت النوم" to { openEq("timer") },
+        "🎮  ألعابي" to { openEq("games") },
+        "👕  المظاهر" to { openEq("looks") },
+        "🔀  خلط الكل" to { shuffleAll() },
+        "🔄  فحص الأغاني" to { loadTracks() },
+        "⏏  الخروج" to { exitApp() }
+    )
+
+    private fun openEq(screen: String) {
+        closeOverlay()
+        startActivity(Intent(this, MainActivity::class.java).putExtra("open", screen))
+    }
+
+    private fun shuffleAll() {
+        closeOverlay()
+        if (tracks.isNotEmpty()) play(tracks.shuffled(), 0)
+    }
+
+    private fun exitApp() {
+        stopService(Intent(this, PlayerService::class.java))
+        stopService(Intent(this, MainActivity.EqualizerService::class.java))
+        MainActivity.EqualizerService.running = false
+        prefs.edit().putBoolean("was_on", false).apply()
+        finishAffinity()
+    }
+
+    // ---- side menu and now playing
+
+    private fun closeOverlay() {
+        overlay?.let { frame.removeView(it) }
+        overlay = null
+        nowSeek = null
+        nowTitle = null
+        nowArtist = null
+        nowPlay = null
+        nowTime = null
+    }
+
+    @Suppress("DEPRECATION", "MissingSuperCall")
+    override fun onBackPressed() {
+        when {
+            overlay != null -> closeOverlay()
+            group != null -> {
+                group = null
+                render()
+            }
+            // Leaving with back keeps the music playing.
+            else -> super.onBackPressed()
+        }
+    }
+
+    private fun showSideMenu() {
+        closeOverlay()
+        val shade = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#99000000"))
+            setOnClickListener { closeOverlay() }
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col(look.surface))
+            setOnClickListener { }
+        }
+        panel.addView(
+            label("🎧  AboGad Music", 22f, look.onAccent).apply {
+                gravity = Gravity.CENTER
+                setBackgroundColor(col(look.accent))
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(110))
+        )
+        menuEntries().forEach { (name, action) ->
+            panel.addView(menuItem(name, action), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)))
+        }
+        shade.addView(panel, FrameLayout.LayoutParams(dp(280), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START))
+        overlay = shade
+        frame.addView(shade)
+    }
+
+    private fun showNowPlaying() {
+        closeOverlay()
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(col(look.bg))
+            setPadding(dp(20), dp(12), dp(20), dp(24))
+            setOnClickListener { }
+        }
+        page.addView(flat("⌄  إغلاق", 15f) { closeOverlay() }, LinearLayout.LayoutParams(dp(120), dp(40)))
+        page.addView(
+            label("♪", 110f, look.accent).apply {
+                gravity = Gravity.CENTER
+                background = card(look.surface, look.line)
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(12), 0, dp(20)) }
+        )
+        nowTitle = oneLine(label("", 20f, look.text)).apply { gravity = Gravity.CENTER }
+        nowArtist = oneLine(label("", 14f, look.accent)).apply { gravity = Gravity.CENTER }
+        page.addView(nowTitle)
+        page.addView(nowArtist)
+
+        val seek = SeekBar(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            setPadding(dp(12), dp(16), dp(12), dp(8))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {}
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                    dragging = true
+                }
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    dragging = false
+                    PlayerService.instance?.seekTo(seekBar?.progress ?: 0)
+                }
+            })
+        }
+        nowSeek = seek
+        page.addView(seek, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        nowTime = label("", 12f, look.text).apply { gravity = Gravity.CENTER }
+        page.addView(nowTime)
+
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+        }
+        controls.addView(flat("⏮", 30f) { command(PlayerService.ACTION_PREVIOUS) }, LinearLayout.LayoutParams(dp(80), dp(70)))
+        val playBtn = flat("▶", 40f) { command(PlayerService.ACTION_TOGGLE) }
+        nowPlay = playBtn
+        controls.addView(playBtn, LinearLayout.LayoutParams(dp(100), dp(70)))
+        controls.addView(flat("⏭", 30f) { command(PlayerService.ACTION_NEXT) }, LinearLayout.LayoutParams(dp(80), dp(70)))
+        page.addView(controls)
+        page.addView(flat("🎚  ضبط الصوت", 15f) { openEq("") }, LinearLayout.LayoutParams(dp(200), dp(46)))
+
+        overlay = page
+        frame.addView(page)
+        syncPlayer()
+    }
+
+    // ---- playing
+
+    private fun play(queue: List<Track>, index: Int) {
+        PlayerService.queue = queue
+        PlayerService.index = index
+        command(PlayerService.ACTION_PLAY)
+    }
+
+    private fun command(action: String) {
+        val intent = Intent(this, PlayerService::class.java).setAction(action)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+            else startService(intent)
+        } catch (_: Exception) {
+        }
+        ui.postDelayed({ syncPlayer() }, 150L)
+    }
+
+    private fun syncPlayer() {
+        val track = PlayerService.current()
+        miniBar.visibility = if (track == null) View.GONE else View.VISIBLE
+        if (track == null) return
+        val icon = if (PlayerService.playing) "⏸" else "▶"
+        miniTitle.text = track.title
+        miniArtist.text = track.artist
+        miniPlay.text = icon
+        nowTitle?.text = track.title
+        nowArtist?.text = track.artist
+        nowPlay?.text = icon
+        val seek = nowSeek ?: return
+        val position = PlayerService.instance?.position() ?: 0
+        seek.max = maxOf(1, track.duration)
+        if (!dragging) seek.progress = position
+        nowTime?.text = "${timeText(position)} / ${timeText(track.duration)}"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The look may have been changed on the equalizer screen.
+        if (prefs.getInt("look", 0) != lookIndex) build()
+        ui.removeCallbacks(tick)
+        ui.post(tick)
+    }
+
+    override fun onPause() {
+        ui.removeCallbacks(tick)
+        super.onPause()
+    }
+
+    // ---- songs and permissions
+
+    private fun audioPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun hasAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, audioPermission()) == PackageManager.PERMISSION_GRANTED
+
+    private fun askPermissions() {
+        val wanted = mutableListOf<String>()
+        if (!hasAudioPermission()) wanted.add(audioPermission())
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            wanted.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (wanted.isNotEmpty()) ActivityCompat.requestPermissions(this, wanted.toTypedArray(), 7)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        loadTracks()
+    }
+
+    private fun loadTracks() {
+        if (!hasAudioPermission()) {
+            render()
+            return
+        }
+        Thread {
+            val found = readTracks()
+            ui.post {
+                tracks = found
+                render()
+            }
+        }.start()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readTracks(): List<Track> {
+        val list = mutableListOf<Track>()
+        val columns = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.DURATION
+        )
+        try {
+            contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                columns,
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+                null,
+                "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE"
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val path = c.getString(4) ?: ""
+                    val folder = path.substringBeforeLast('/', "").substringAfterLast('/')
+                    list.add(
+                        Track(
+                            c.getLong(0),
+                            c.getString(1) ?: "أغنية",
+                            c.getString(2) ?: "غير معروف",
+                            c.getString(3) ?: "غير معروف",
+                            folder.ifEmpty { "الموبايل" },
+                            c.getInt(5)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+}
+
+/** Keeps the music playing when the app is in the background. */
+class PlayerService : Service() {
+
+    private var player: MediaPlayer? = null
+    private var prepared = false
+    private var failures = 0
+    private lateinit var session: MediaSession
+    private var noisyRegistered = false
+
+    private fun audioManager() = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    // Another player, a call or the sleep timer pauses the music.
+    private val focus = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) pause()
+    }
+
+    // Unplugging the headphones pauses too.
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            pause()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        session = MediaSession(this, "abogad_player")
+        session.setCallback(object : MediaSession.Callback() {
+            override fun onPlay() = resume()
+            override fun onPause() = pause()
+            override fun onSkipToNext() = step(1)
+            override fun onSkipToPrevious() = step(-1)
+            override fun onSeekTo(pos: Long) = seekTo(pos.toInt())
+        })
+        session.isActive = true
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, filter, Context.RECEIVER_NOT_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(noisy, filter)
+        noisyRegistered = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android requires the notification right away.
+        startForeground(2, notification())
+        when (intent?.action) {
+            ACTION_PLAY -> {
+                failures = 0
+                open()
+            }
+            ACTION_TOGGLE -> if (playing) pause() else resume()
+            ACTION_NEXT -> step(1)
+            ACTION_PREVIOUS -> step(-1)
+            ACTION_CLOSE -> stopSelf()
+        }
+        if (current() == null) stopSelf()
+        return START_NOT_STICKY
+    }
+
+    private fun requestFocus(): Boolean {
+        @Suppress("DEPRECATION")
+        val result = audioManager().requestAudioFocus(focus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun open() {
+        val track = current() ?: return
+        player?.release()
+        prepared = false
+        playing = false
+        if (!requestFocus()) {
+            update()
+            return
+        }
+        try {
+            val next = MediaPlayer()
+            player = next
+            next.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            next.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+            next.setDataSource(this, ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, track.id))
+            next.setOnPreparedListener {
+                prepared = true
+                failures = 0
+                playing = true
+                it.start()
+                update()
+            }
+            next.setOnCompletionListener { step(1) }
+            next.setOnErrorListener { _, _, _ ->
+                skipBroken()
+                true
+            }
+            next.prepareAsync()
+        } catch (_: Exception) {
+            skipBroken()
+        }
+        update()
+    }
+
+    // A file that cannot be played is skipped, but not forever.
+    private fun skipBroken() {
+        failures++
+        if (failures < 5) step(1) else pause()
+    }
+
+    fun resume() {
+        val current = player
+        if (current == null || !prepared) {
+            open()
+            return
+        }
+        if (!requestFocus()) return
+        current.start()
+        playing = true
+        update()
+    }
+
+    fun pause() {
+        if (prepared) player?.pause()
+        playing = false
+        update()
+    }
+
+    fun step(by: Int) {
+        if (queue.isEmpty()) return
+        index = (index + by + queue.size) % queue.size
+        open()
+    }
+
+    fun seekTo(ms: Int) {
+        if (prepared) player?.seekTo(ms)
+        update()
+    }
+
+    fun position(): Int = if (prepared) player?.currentPosition ?: 0 else 0
+
+    private fun update() {
+        val track = current() ?: return
+        session.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, track.artist)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, track.duration.toLong())
+                .build()
+        )
+        session.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(
+                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                        PlaybackState.ACTION_SEEK_TO
+                )
+                .setState(
+                    if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                    position().toLong(),
+                    1f
+                )
+                .build()
+        )
+        getSystemService(NotificationManager::class.java).notify(2, notification())
+    }
+
+    private fun button(icon: Int, name: String, action: String, code: Int): Notification.Action {
+        val pending = PendingIntent.getService(
+            this, code,
+            Intent(this, PlayerService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        @Suppress("DEPRECATION")
+        return Notification.Action.Builder(icon, name, pending).build()
+    }
+
+    private fun notification(): Notification {
+        val channel = "abogad_player_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(channel, "AboGad Music", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channel)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val open = PendingIntent.getActivity(
+            this, 10,
+            Intent(this, PlayerActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val track = current()
+        return builder
+            .setContentTitle(track?.title ?: "AboGad Music")
+            .setContentText(track?.artist ?: "")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(button(android.R.drawable.ic_media_previous, "السابق", ACTION_PREVIOUS, 11))
+            .addAction(
+                button(
+                    if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    "تشغيل", ACTION_TOGGLE, 12
+                )
+            )
+            .addAction(button(android.R.drawable.ic_media_next, "التالي", ACTION_NEXT, 13))
+            .addAction(button(android.R.drawable.ic_menu_close_clear_cancel, "إغلاق", ACTION_CLOSE, 14))
+            .setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+            .build()
+    }
+
+    override fun onDestroy() {
+        playing = false
+        instance = null
+        queue = emptyList()
+        player?.release()
+        player = null
+        session.release()
+        if (noisyRegistered) unregisterReceiver(noisy)
+        @Suppress("DEPRECATION")
+        audioManager().abandonAudioFocus(focus)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_PLAY = "com.example.equalizer.player.PLAY"
+        const val ACTION_TOGGLE = "com.example.equalizer.player.TOGGLE"
+        const val ACTION_NEXT = "com.example.equalizer.player.NEXT"
+        const val ACTION_PREVIOUS = "com.example.equalizer.player.PREVIOUS"
+        const val ACTION_CLOSE = "com.example.equalizer.player.CLOSE"
+
+        var queue: List<Track> = emptyList()
+        var index = 0
+        var playing = false
+        var instance: PlayerService? = null
+
+        fun current(): Track? = queue.getOrNull(index)
+    }
+}
