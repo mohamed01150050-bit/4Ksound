@@ -41,7 +41,6 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -61,7 +60,7 @@ data class EqPreset10(
     val isCustom: Boolean = false
 )
 
-private const val PREFS = "abogad_eq_prefs"
+const val PREFS = "abogad_eq_prefs"
 private const val BAND_COUNT = 10
 
 /** Reads a saved list of numbers, including old values saved with Arabic digits. */
@@ -121,7 +120,7 @@ private const val THUMB_RING = 4
 
 private fun corners(a: Int, b: Int = a, c: Int = a, d: Int = b) = intArrayOf(a, b, c, d)
 
-private val LOOKS = listOf(
+val LOOKS = listOf(
     Look("أخضر", "#000000", "#151515", "#3A3A3A", "#22C55E", "#22C55E", "#FFFFFF", "#000000",
         corners(28), 1, false, THUMB_CIRCLE, 6f),
     Look("أزرق", "#06111F", "#0E2138", "#1F4470", "#38BDF8", "#2563EB", "#FFFFFF", "#04101D",
@@ -424,31 +423,12 @@ class MainActivity : AppCompatActivity() {
         paintSystemBars()
         syncPresetButton()
         if (savedInstanceState == null) {
-            showSplash()
-            if (prefs.getBoolean("was_on", false) && !EqualizerService.running) startEq(serviceIntent())
+            when (intent.getStringExtra("open")) {
+                "timer" -> showSleepTimer()
+                "games" -> showGames()
+                "looks" -> showLooks()
+            }
         }
-    }
-
-    private fun showSplash() {
-        val splash = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(col(look.bg))
-            setOnClickListener { }
-        }
-        val icon = ImageView(this).apply { setImageDrawable(packageManager.getApplicationIcon(packageName)) }
-        splash.addView(icon, LinearLayout.LayoutParams(dp(120), dp(120)))
-        splash.addView(TextView(this).apply {
-            text = "AboGad EQ"
-            textSize = 28f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, 0)
-            setTextColor(col(look.accent))
-        })
-        frame.addView(splash)
-        splash.postDelayed({
-            splash.animate().alpha(0f).setDuration(300L).withEndAction { frame.removeView(splash) }
-        }, 900L)
     }
 
     @Suppress("DEPRECATION")
@@ -1431,8 +1411,8 @@ class MainActivity : AppCompatActivity() {
             val bands = intent?.getFloatArrayExtra(EXTRA_BANDS_DB)
                 ?: parseBands(saved.getString("bands_csv", null))?.toFloatArray()
                 ?: FloatArray(BAND_COUNT)
-            val bass = intent?.getIntExtra(EXTRA_BASS_STRENGTH, 0) ?: saved.getInt("fx_bass", 500)
-            val boost = intent?.getIntExtra(EXTRA_BOOST_MB, 0) ?: (boostMb(saved.getInt("boost_pct", 0)))
+            val bass = if (intent != null && intent.hasExtra(EXTRA_BASS_STRENGTH)) intent.getIntExtra(EXTRA_BASS_STRENGTH, 0) else saved.getInt("fx_bass", 500)
+            val boost = if (intent != null && intent.hasExtra(EXTRA_BOOST_MB)) intent.getIntExtra(EXTRA_BOOST_MB, 0) else boostMb(saved.getInt("boost_pct", 0))
             audio.post {
                 currentBoost = boost
                 currentBands = bands
