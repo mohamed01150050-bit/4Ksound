@@ -1,6 +1,7 @@
 package com.example.equalizer
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
@@ -24,6 +25,7 @@ import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -31,15 +33,19 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -80,6 +86,13 @@ private fun parseBands(csv: String?): List<Float>? {
 }
 
 private fun formatDb(db: Float): String = String.format(Locale.US, "%.1f", db)
+
+/** Slider percent to gain in millibels: 10% = +4.5 dB, 100% = +24 dB. */
+private fun boostMb(percent: Int): Int =
+    if (percent <= 10) percent * 45 else 450 + (percent - 10) * 1950 / 90
+
+/** A game on the "my games" page with its own sound settings. */
+data class Game(val pkg: String, var preset: String, var bass: Int, var boost: Int)
 
 /** One look of the app: colours, button shape and slider shape. */
 data class Look(
@@ -284,6 +297,10 @@ class MainActivity : AppCompatActivity() {
 
     private var lastSendTime = 0L
     private var shownOn: Boolean? = null
+    private lateinit var frame: FrameLayout
+    private var gamesPage: View? = null
+    private var setBassUi: (Int) -> Unit = {}
+    private var setBoostUi: (Int) -> Unit = {}
 
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
@@ -343,19 +360,24 @@ class MainActivity : AppCompatActivity() {
         )
         root.addView(timerRow, rowParams(dp(38)))
 
+        val powerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         powerBtn = button("") { togglePower() }
         powerBtn.textSize = 18f
-        root.addView(powerBtn, rowParams(dp(52)))
+        powerRow.addView(powerBtn, cellParams(2f, 8))
+        val gamesBtn = button("🎮 ألعابي") { showGames() }
+        gamesBtn.textSize = 16f
+        powerRow.addView(gamesBtn, cellParams(1f, 0))
+        root.addView(powerRow, rowParams(dp(52)))
 
         val soundBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = shape(col(look.surface), col(look.line))
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
-        addSlider(soundBox, "البيس", bassStrength / 10,
+        setBassUi = addSlider(soundBox, "البيس", bassStrength / 10,
             { bassStrength = it * 10 },
             { prefs.edit().putInt("fx_bass", bassStrength).apply() })
-        addSlider(soundBox, "تعلية الصوت", boostPercent,
+        setBoostUi = addSlider(soundBox, "تعلية الصوت", boostPercent,
             { boostPercent = it },
             { prefs.edit().putInt("boost_pct", boostPercent).apply() })
         root.addView(soundBox, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -393,7 +415,7 @@ class MainActivity : AppCompatActivity() {
         sliders.onDragFinished = { if (activePresetName == "Custom") saveCustom() }
         root.addView(sliders, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val frame = FrameLayout(this).apply {
+        frame = FrameLayout(this).apply {
             setBackgroundColor(col(look.bg))
             fitsSystemWindows = true
         }
@@ -401,6 +423,32 @@ class MainActivity : AppCompatActivity() {
         setContentView(frame)
         paintSystemBars()
         syncPresetButton()
+        if (savedInstanceState == null) {
+            showSplash()
+            if (prefs.getBoolean("was_on", false) && !EqualizerService.running) startEq(serviceIntent())
+        }
+    }
+
+    private fun showSplash() {
+        val splash = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(col(look.bg))
+            setOnClickListener { }
+        }
+        val icon = ImageView(this).apply { setImageDrawable(packageManager.getApplicationIcon(packageName)) }
+        splash.addView(icon, LinearLayout.LayoutParams(dp(120), dp(120)))
+        splash.addView(TextView(this).apply {
+            text = "AboGad EQ"
+            textSize = 28f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+            setTextColor(col(look.accent))
+        })
+        frame.addView(splash)
+        splash.postDelayed({
+            splash.animate().alpha(0f).setDuration(300L).withEndAction { frame.removeView(splash) }
+        }, 900L)
     }
 
     @Suppress("DEPRECATION")
@@ -420,6 +468,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        restoreDoNotDisturb()
         syncPower()
         ui.removeCallbacks(tickUi)
         ui.post(tickUi)
@@ -442,7 +491,7 @@ class MainActivity : AppCompatActivity() {
         start: Int,
         onValue: (Int) -> Unit,
         onSave: () -> Unit
-    ) {
+    ): (Int) -> Unit {
         val text = TextView(this).apply {
             textSize = 13f
             gravity = Gravity.CENTER
@@ -472,6 +521,10 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(text)
         box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(30)))
+        return { value ->
+            bar.progress = value
+            text.text = "$label: $value%"
+        }
     }
 
     private fun rowParams(height: Int) =
@@ -508,6 +561,7 @@ class MainActivity : AppCompatActivity() {
         if (EqualizerService.running) {
             stopService(Intent(this, EqualizerService::class.java))
             EqualizerService.running = false
+            prefs.edit().putBoolean("was_on", false).apply()
         } else {
             startEq(serviceIntent())
         }
@@ -519,6 +573,7 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
             else startService(intent)
             EqualizerService.running = true
+            prefs.edit().putBoolean("was_on", true).apply()
         } catch (_: Exception) {
             EqualizerService.running = false
         }
@@ -547,8 +602,7 @@ class MainActivity : AppCompatActivity() {
     private fun serviceIntent() = Intent(this, EqualizerService::class.java).apply {
         putExtra(EqualizerService.EXTRA_BANDS_DB, sliders.bands())
         putExtra(EqualizerService.EXTRA_BASS_STRENGTH, bassStrength)
-        // 100% equals +15 dB.
-        putExtra(EqualizerService.EXTRA_BOOST_MB, boostPercent * 15)
+        putExtra(EqualizerService.EXTRA_BOOST_MB, boostMb(boostPercent))
     }
 
     private fun sendIfRunning() {
@@ -657,16 +711,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMenu() {
-        val items = arrayOf("🎨 الأشكال", "★ المفضلة", "⏰ مؤقت النوم", "📤 مشاركة النمط", "❓ طريقة الاستخدام", "📱 عن البرنامج")
+        val items = arrayOf("🎮 ألعابي", "🎨 الأشكال", "★ المفضلة", "⏰ مؤقت النوم", "📤 مشاركة النمط", "❓ طريقة الاستخدام", "📱 عن البرنامج")
         darkDialog()
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> showLooks()
-                    1 -> showFavorites()
-                    2 -> showSleepTimer()
-                    3 -> sharePreset()
-                    4 -> showText("طريقة الاستخدام",
-                        "١. شغّل أي أغنية أو لعبة.\n٢. دوس تشغيل.\n٣. اختار نمط أو حرك السلايدرز.\n٤. دوس حفظ لو عجبك.\n\nالنجمة بتضيف النمط للمفضلة.\nالصوت العالي أوي ممكن يشوّش ويأذي السمع.")
+                    0 -> showGames()
+                    1 -> showLooks()
+                    2 -> showFavorites()
+                    3 -> showSleepTimer()
+                    4 -> sharePreset()
+                    5 -> showText("طريقة الاستخدام",
+                        "١. شغّل أي أغنية أو لعبة.\n(صفحة ألعابي بتشغل اللعبة بإعداداتها.)\n٢. دوس تشغيل.\n٣. اختار نمط أو حرك السلايدرز.\n٤. دوس حفظ لو عجبك.\n\nالنجمة بتضيف النمط للمفضلة.\nالصوت العالي أوي ممكن يشوّش ويأذي السمع.")
                     else -> showText("عن البرنامج", "AboGad EQ\nإكولايزر ١٠ ترددات\nتطوير: محمد (AboGad)")
                 }
             }
@@ -753,6 +808,7 @@ class MainActivity : AppCompatActivity() {
                 text = name
                 textSize = 15f
                 setTextColor(Color.WHITE)
+                buttonTintList = ColorStateList.valueOf(Color.WHITE)
             }
             group.addView(choice)
             choice.id
@@ -782,6 +838,279 @@ class MainActivity : AppCompatActivity() {
             }
         }
         builder.show()
+    }
+
+    private fun loadGames(): MutableList<Game> {
+        val list = mutableListOf<Game>()
+        try {
+            val arr = JSONArray(prefs.getString("games", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(Game(o.optString("pkg", ""), o.optString("preset", "مسطح"), o.optInt("bass", 50), o.optInt("boost", 0)))
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    private fun saveGames(games: List<Game>) {
+        val arr = JSONArray()
+        games.forEach {
+            arr.put(JSONObject().put("pkg", it.pkg).put("preset", it.preset).put("bass", it.bass).put("boost", it.boost))
+        }
+        prefs.edit().putString("games", arr.toString()).apply()
+    }
+
+    private fun appName(pkg: String): String = try {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    } catch (_: Exception) {
+        pkg
+    }
+
+    private fun closeGames() {
+        gamesPage?.let { frame.removeView(it) }
+        gamesPage = null
+    }
+
+    @Suppress("DEPRECATION", "MissingSuperCall")
+    override fun onBackPressed() {
+        if (gamesPage != null) closeGames() else super.onBackPressed()
+    }
+
+    private fun showGames() {
+        closeGames()
+        val games = loadGames()
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col(look.bg))
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+            setOnClickListener { }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "🎮 ألعابي"
+            textSize = 22f
+            setTextColor(col(look.text))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(button("رجوع") { closeGames() }, LinearLayout.LayoutParams(dp(80), dp(40)))
+        page.addView(header, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
+        page.addView(button("+ إضافة لعبة") { pickApp() }, rowParams(dp(48)))
+
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (games.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = "لسه مفيش ألعاب. دوس إضافة لعبة واختارها من موبايلك."
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(col(look.text))
+            })
+        }
+        games.forEach { game ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = shape(col(look.surface), col(look.line), 16)
+                setPadding(dp(10), dp(8), dp(10), dp(10))
+            }
+            card.addView(TextView(this).apply {
+                text = appName(game.pkg)
+                textSize = 17f
+                setTextColor(col(look.text))
+            })
+            card.addView(TextView(this).apply {
+                text = "${shownName(game.preset)}  |  بيس ${game.bass}%  |  صوت ${game.boost}%"
+                textSize = 12f
+                setTextColor(col(look.accent))
+                setPadding(0, dp(2), 0, dp(8))
+            })
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(button("▶ جهّز والعب") { prepareGame(game) }, cellParams(2f, 8))
+            row.addView(button("إعدادات") { editGame(game) }, cellParams(1f, 8))
+            row.addView(button("حذف") {
+                saveGames(loadGames().filter { it.pkg != game.pkg })
+                showGames()
+            }, cellParams(1f, 0))
+            card.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)))
+            list.addView(card, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(list)
+        page.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        gamesPage = page
+        frame.addView(page)
+    }
+
+    private fun pickApp() {
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(main, 0)
+            .map { it.activityInfo.packageName }
+            .distinct()
+            .filter { it != packageName }
+            .map { it to appName(it) }
+            .sortedBy { it.second.lowercase() }
+        darkDialog()
+            .setTitle("اختار اللعبة")
+            .setItems(apps.map { it.second }.toTypedArray()) { _, which ->
+                val pkg = apps[which].first
+                val games = loadGames()
+                if (games.none { it.pkg == pkg }) {
+                    val game = Game(pkg, activePresetName, bassStrength / 10, boostPercent)
+                    games.add(game)
+                    saveGames(games)
+                    showGames()
+                    editGame(game)
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun editGame(game: Game) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(4))
+        }
+        var preset = game.preset
+        var bass = game.bass
+        var boost = game.boost
+        val presetChoice = Button(this).apply {
+            text = "النمط:  ${shownName(preset)}  ▾"
+            isAllCaps = false
+        }
+        presetChoice.setOnClickListener {
+            val names = presets.map { shownName(it.name) }.toTypedArray()
+            darkDialog()
+                .setTitle("اختار النمط")
+                .setItems(names) { _, which ->
+                    preset = presets[which].name
+                    presetChoice.text = "النمط:  ${shownName(preset)}  ▾"
+                }
+                .show()
+        }
+        box.addView(presetChoice)
+
+        fun bar(label: String, start: Int, onValue: (Int) -> Unit) {
+            val title = TextView(this).apply {
+                text = "$label: $start%"
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+            }
+            val seek = SeekBar(this).apply {
+                max = 100
+                progress = start
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        onValue(progress)
+                        title.text = "$label: $progress%"
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            }
+            box.addView(title)
+            box.addView(seek, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
+        }
+        bar("البيس", bass) { bass = it }
+        bar("تعلية الصوت", boost) { boost = it }
+
+        darkDialog()
+            .setTitle(appName(game.pkg))
+            .setView(box)
+            .setPositiveButton("حفظ") { _, _ ->
+                val games = loadGames()
+                games.filter { it.pkg == game.pkg }.forEach {
+                    it.preset = preset
+                    it.bass = bass
+                    it.boost = boost
+                }
+                saveGames(games)
+                showGames()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun prepareGame(game: Game) {
+        val memory = ActivityManager.MemoryInfo()
+        (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+        val battery = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+            .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val gb = 1024.0 * 1024.0 * 1024.0
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        box.addView(TextView(this).apply {
+            text = "الرام الفاضية: ${String.format(Locale.US, "%.1f", memory.availMem / gb)} من " +
+                "${String.format(Locale.US, "%.1f", memory.totalMem / gb)} جيجا\n" +
+                "البطارية: $battery%\n\n" +
+                "للتنظيف: افتح التطبيقات الأخيرة ودوس \"مسح الكل\" قبل ما تبدأ."
+            textSize = 15f
+            setTextColor(Color.WHITE)
+        })
+        val quiet = CheckBox(this).apply {
+            text = "شغّل عدم الإزعاج"
+            isChecked = prefs.getBoolean("game_quiet", true)
+            buttonTintList = ColorStateList.valueOf(Color.WHITE)
+            setTextColor(Color.WHITE)
+        }
+        box.addView(quiet)
+
+        darkDialog()
+            .setTitle("جاهز: ${appName(game.pkg)}")
+            .setView(box)
+            .setPositiveButton("ابدأ اللعبة") { _, _ ->
+                prefs.edit().putBoolean("game_quiet", quiet.isChecked).apply()
+                launchGame(game, quiet.isChecked)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun launchGame(game: Game, quiet: Boolean) {
+        val launch = packageManager.getLaunchIntentForPackage(game.pkg)
+        if (launch == null) {
+            showText("مش لاقي اللعبة", "شكلها اتمسحت من الموبايل.")
+            return
+        }
+        if (quiet) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!manager.isNotificationPolicyAccessGranted) {
+                showText("محتاج إذن مرة واحدة", "فعّل AboGad EQ في الشاشة اللي هتفتح، وارجع دوس ابدأ تاني.")
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                return
+            }
+            if (!prefs.contains("dnd_before")) {
+                prefs.edit().putInt("dnd_before", manager.currentInterruptionFilter).apply()
+            }
+            manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+        }
+
+        // Use the game's own sound settings.
+        presets.find { it.name == game.preset }?.let { selectPreset(it) }
+        bassStrength = game.bass * 10
+        boostPercent = game.boost
+        setBassUi(game.bass)
+        setBoostUi(game.boost)
+        prefs.edit().putInt("fx_bass", bassStrength).putInt("boost_pct", boostPercent).apply()
+        startEq(serviceIntent())
+        syncPower()
+        closeGames()
+        startActivity(launch)
+    }
+
+    // Coming back to the app turns "do not disturb" back to how it was.
+    private fun restoreDoNotDisturb() {
+        if (!prefs.contains("dnd_before")) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (manager.isNotificationPolicyAccessGranted) {
+            manager.setInterruptionFilter(prefs.getInt("dnd_before", NotificationManager.INTERRUPTION_FILTER_ALL))
+        }
+        prefs.edit().remove("dnd_before").apply()
     }
 
     private fun sharePreset() {
@@ -963,6 +1292,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        private fun rememberOff() {
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("was_on", false).apply()
+        }
+
         private fun restoreVolume() {
             if (volumeBeforeFade >= 0) setMusicVolume(volumeBeforeFade)
             volumeBeforeFade = -1
@@ -976,12 +1309,12 @@ class MainActivity : AppCompatActivity() {
                     finishSleep()
                     return
                 }
-                // Lower the volume step by step during the last minute.
-                if (sleepMode != 2 && left <= 60_000L) {
+                // Lower the volume step by step during the last 10 seconds.
+                if (sleepMode != 2 && left <= 10_000L) {
                     if (volumeBeforeFade < 0) {
                         volumeBeforeFade = audioManager().getStreamVolume(AudioManager.STREAM_MUSIC)
                     }
-                    setMusicVolume(((volumeBeforeFade * left + 59_999L) / 60_000L).toInt())
+                    setMusicVolume(((volumeBeforeFade * left + 9_999L) / 10_000L).toInt())
                 }
                 main.postDelayed(this, 1000L)
             }
@@ -991,6 +1324,7 @@ class MainActivity : AppCompatActivity() {
         private val afterPause = Runnable {
             restoreVolume()
             if (sleepMode == 0) {
+                rememberOff()
                 running = false
                 stopSelf()
             }
@@ -999,6 +1333,7 @@ class MainActivity : AppCompatActivity() {
         private fun finishSleep() {
             sleepEndAt = 0L
             if (sleepMode == 2) {
+                rememberOff()
                 running = false
                 stopSelf()
                 return
@@ -1084,6 +1419,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
             if (intent?.action == ACTION_STOP) {
+                rememberOff()
                 running = false
                 stopSelf()
                 return START_NOT_STICKY
@@ -1096,7 +1432,7 @@ class MainActivity : AppCompatActivity() {
                 ?: parseBands(saved.getString("bands_csv", null))?.toFloatArray()
                 ?: FloatArray(BAND_COUNT)
             val bass = intent?.getIntExtra(EXTRA_BASS_STRENGTH, 0) ?: saved.getInt("fx_bass", 500)
-            val boost = intent?.getIntExtra(EXTRA_BOOST_MB, 0) ?: (saved.getInt("boost_pct", 0) * 15)
+            val boost = intent?.getIntExtra(EXTRA_BOOST_MB, 0) ?: (boostMb(saved.getInt("boost_pct", 0)))
             audio.post {
                 currentBoost = boost
                 currentBands = bands
@@ -1122,7 +1458,7 @@ class MainActivity : AppCompatActivity() {
                         true, BAND_COUNT,
                         false, 0,
                         false, 0,
-                        false
+                        true
                     ).build()
                     dynamics = DynamicsProcessing(0, 0, config)
                 } catch (_: Exception) {
@@ -1146,6 +1482,11 @@ class MainActivity : AppCompatActivity() {
                             eq.setBand(i, DynamicsProcessing.EqBand(true, bandCutoffsHz[i], currentBands[i]))
                         }
                         dp.setPreEqAllChannelsTo(eq)
+                        dp.setInputGainAllChannelsTo(currentBoost / 100f)
+                        // Holds the peaks just under full volume so they do not crackle.
+                        dp.setLimiterAllChannelsTo(
+                            DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 50f, -1f, 0f)
+                        )
                         dp.enabled = true
                     } catch (_: Exception) {
                     }
@@ -1181,9 +1522,10 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
             }
             try {
+                // Only used on phones without the engine above.
                 loudness?.let {
                     it.setTargetGain(currentBoost)
-                    it.enabled = currentBoost > 0
+                    it.enabled = currentBoost > 0 && dynamics == null
                 }
             } catch (_: Exception) {
             }
