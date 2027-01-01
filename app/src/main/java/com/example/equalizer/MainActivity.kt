@@ -38,6 +38,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -262,6 +264,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var favBtn: Button
     private lateinit var deleteBtn: Button
     private lateinit var sliders: EqSlidersView
+    private lateinit var timerRow: LinearLayout
+    private lateinit var timerText: TextView
+
+    private val ui = Handler(Looper.getMainLooper())
+    private val tickUi = object : Runnable {
+        override fun run() {
+            syncTimer()
+            syncPower()
+            ui.postDelayed(this, 1000L)
+        }
+    }
 
     private var presets: MutableList<EqPreset10> = mutableListOf()
     private var activePresetName: String = "مسطح"
@@ -270,6 +283,7 @@ class MainActivity : AppCompatActivity() {
     private var boostPercent = 0
 
     private var lastSendTime = 0L
+    private var shownOn: Boolean? = null
 
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
@@ -311,6 +325,23 @@ class MainActivity : AppCompatActivity() {
         menuBtn.textSize = 20f
         header.addView(menuBtn, LinearLayout.LayoutParams(dp(44), dp(40)))
         root.addView(header, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        timerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        timerText = TextView(this).apply {
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(col(look.accent))
+        }
+        timerRow.addView(timerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        timerRow.addView(
+            button("+10 دقايق") { addTime() },
+            LinearLayout.LayoutParams(dp(110), LinearLayout.LayoutParams.MATCH_PARENT)
+        )
+        root.addView(timerRow, rowParams(dp(38)))
 
         powerBtn = button("") { togglePower() }
         powerBtn.textSize = 18f
@@ -390,6 +421,13 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         syncPower()
+        ui.removeCallbacks(tickUi)
+        ui.post(tickUi)
+    }
+
+    override fun onPause() {
+        ui.removeCallbacks(tickUi)
+        super.onPause()
     }
 
     // Also covers stopping from the notification while the app is open.
@@ -489,6 +527,8 @@ class MainActivity : AppCompatActivity() {
     private fun syncPower() {
         if (!::powerBtn.isInitialized) return
         val on = EqualizerService.running
+        if (shownOn == on) return
+        shownOn = on
         powerBtn.text = if (on) "إيقاف" else "تشغيل"
         if (on) {
             powerBtn.background = shape(col(look.surface), col(look.accent))
@@ -617,7 +657,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMenu() {
-        val items = arrayOf("🎨 الأشكال", "★ المفضلة", "⏰ مؤقت النوم", "📤 مشاركة النمط", "❓ طريقة الاستخدام", "ℹ️ عن البرنامج")
+        val items = arrayOf("🎨 الأشكال", "★ المفضلة", "⏰ مؤقت النوم", "📤 مشاركة النمط", "❓ طريقة الاستخدام", "📱 عن البرنامج")
         darkDialog()
             .setItems(items) { _, which ->
                 when (which) {
@@ -650,19 +690,98 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun syncTimer() {
+        if (!::timerRow.isInitialized) return
+        val left = EqualizerService.sleepLeftMs()
+        if (left <= 0L) {
+            timerRow.visibility = View.GONE
+            return
+        }
+        timerRow.visibility = View.VISIBLE
+        val total = (left + 999L) / 1000L
+        val hours = total / 3600L
+        val rest = String.format(Locale.US, "%02d:%02d", (total % 3600L) / 60L, total % 60L)
+        timerText.text = "⏰ باقي " + if (hours > 0L) "$hours:$rest" else rest
+    }
+
+    private fun addTime() {
+        startEq(serviceIntent().putExtra(EqualizerService.EXTRA_SLEEP_ADD, 10))
+        ui.postDelayed({ syncTimer() }, 200L)
+    }
+
     private fun showSleepTimer() {
-        val minutes = intArrayOf(15, 30, 60, 90, 0)
-        val names = arrayOf("بعد ١٥ دقيقة", "بعد ٣٠ دقيقة", "بعد ساعة", "بعد ساعة ونص", "إلغاء المؤقت")
-        darkDialog()
-            .setTitle("وقف الأغاني والبرنامج")
-            .setItems(names) { _, which ->
-                val value = minutes[which]
-                if (value == 0 && !EqualizerService.running) return@setItems
-                startEq(serviceIntent().putExtra(EqualizerService.EXTRA_SLEEP_MINUTES, value))
-                syncPower()
-                showText("مؤقت النوم", if (value == 0) "المؤقت اتلغى." else "تمام، ${names[which]}.")
+        var minutes = prefs.getInt("sleep_minutes", 30)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(4))
+        }
+        val label = TextView(this).apply {
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+        }
+        fun showMinutes() {
+            val h = minutes / 60
+            val m = minutes % 60
+            label.text = when {
+                h == 0 -> "بعد $m دقيقة"
+                m == 0 -> "بعد $h ساعة"
+                else -> "بعد $h ساعة و $m دقيقة"
             }
-            .show()
+        }
+        // 5 minutes to 3 hours, in steps of 5.
+        val bar = SeekBar(this).apply {
+            max = 35
+            progress = minutes / 5 - 1
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    minutes = (progress + 1) * 5
+                    showMinutes()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        showMinutes()
+        box.addView(label)
+        box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
+
+        val group = RadioGroup(this)
+        val ids = listOf("وقف الأغاني والبرنامج", "وقف الأغاني بس", "وقف البرنامج بس").map { name ->
+            val choice = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = name
+                textSize = 15f
+                setTextColor(Color.WHITE)
+            }
+            group.addView(choice)
+            choice.id
+        }
+        group.check(ids[prefs.getInt("sleep_mode", 0).coerceIn(0, 2)])
+        box.addView(group)
+
+        val builder = darkDialog()
+            .setTitle("⏰ مؤقت النوم")
+            .setView(box)
+            .setPositiveButton("ابدأ") { _, _ ->
+                val mode = ids.indexOf(group.checkedRadioButtonId).coerceAtLeast(0)
+                prefs.edit().putInt("sleep_minutes", minutes).putInt("sleep_mode", mode).apply()
+                startEq(
+                    serviceIntent()
+                        .putExtra(EqualizerService.EXTRA_SLEEP_MINUTES, minutes)
+                        .putExtra(EqualizerService.EXTRA_SLEEP_MODE, mode)
+                )
+                syncPower()
+                ui.postDelayed({ syncTimer() }, 200L)
+            }
+            .setNegativeButton("رجوع", null)
+        if (EqualizerService.sleepLeftMs() > 0L) {
+            builder.setNeutralButton("إلغاء المؤقت") { _, _ ->
+                startEq(serviceIntent().putExtra(EqualizerService.EXTRA_SLEEP_MINUTES, 0))
+                ui.postDelayed({ syncTimer() }, 200L)
+            }
+        }
+        builder.show()
     }
 
     private fun sharePreset() {
@@ -832,14 +951,86 @@ class MainActivity : AppCompatActivity() {
         private var currentBoost = 0
 
         private val main = Handler(Looper.getMainLooper())
-        private val sleepNow = Runnable {
-            // Taking audio focus pauses the music player, then the app stops.
-            @Suppress("DEPRECATION")
-            (getSystemService(Context.AUDIO_SERVICE) as AudioManager)
-                .requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
-            running = false
-            stopSelf()
+        private var sleepMode = 0
+        private var volumeBeforeFade = -1
+
+        private fun audioManager() = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+        private fun setMusicVolume(value: Int) {
+            try {
+                audioManager().setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
+            } catch (_: Exception) {
+            }
         }
+
+        private fun restoreVolume() {
+            if (volumeBeforeFade >= 0) setMusicVolume(volumeBeforeFade)
+            volumeBeforeFade = -1
+        }
+
+        private val sleepTick = object : Runnable {
+            override fun run() {
+                if (sleepEndAt == 0L) return
+                val left = sleepLeftMs()
+                if (left <= 0L) {
+                    finishSleep()
+                    return
+                }
+                // Lower the volume step by step during the last minute.
+                if (sleepMode != 2 && left <= 60_000L) {
+                    if (volumeBeforeFade < 0) {
+                        volumeBeforeFade = audioManager().getStreamVolume(AudioManager.STREAM_MUSIC)
+                    }
+                    setMusicVolume(((volumeBeforeFade * left + 59_999L) / 60_000L).toInt())
+                }
+                main.postDelayed(this, 1000L)
+            }
+        }
+
+        // Runs after the player has paused, so the old volume is not heard.
+        private val afterPause = Runnable {
+            restoreVolume()
+            if (sleepMode == 0) {
+                running = false
+                stopSelf()
+            }
+        }
+
+        private fun finishSleep() {
+            sleepEndAt = 0L
+            if (sleepMode == 2) {
+                running = false
+                stopSelf()
+                return
+            }
+            // Taking audio focus pauses the music player.
+            @Suppress("DEPRECATION")
+            audioManager().requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            main.postDelayed(afterPause, 1500L)
+            if (sleepMode == 1) showNotification()
+        }
+
+        private fun handleSleep(intent: Intent) {
+            var left = -1L
+            if (intent.hasExtra(EXTRA_SLEEP_MINUTES)) {
+                left = intent.getIntExtra(EXTRA_SLEEP_MINUTES, 0) * 60_000L
+                sleepMode = intent.getIntExtra(EXTRA_SLEEP_MODE, sleepMode)
+            } else if (intent.hasExtra(EXTRA_SLEEP_ADD) && sleepEndAt != 0L) {
+                left = sleepLeftMs() + intent.getIntExtra(EXTRA_SLEEP_ADD, 0) * 60_000L
+            }
+            if (left < 0L) return
+            main.removeCallbacks(sleepTick)
+            main.removeCallbacks(afterPause)
+            restoreVolume()
+            sleepEndAt = if (left > 0L) SystemClock.elapsedRealtime() + left else 0L
+            if (left > 0L) main.post(sleepTick)
+            showNotification()
+        }
+
+        private fun showNotification() {
+            getSystemService(NotificationManager::class.java).notify(1, buildNotification())
+        }
+
         private var ready = false
         private var receiverRegistered = false
 
@@ -898,11 +1089,7 @@ class MainActivity : AppCompatActivity() {
                 return START_NOT_STICKY
             }
             running = true
-            if (intent != null && intent.hasExtra(EXTRA_SLEEP_MINUTES)) {
-                main.removeCallbacks(sleepNow)
-                val minutes = intent.getIntExtra(EXTRA_SLEEP_MINUTES, 0)
-                if (minutes > 0) main.postDelayed(sleepNow, minutes * 60_000L)
-            }
+            if (intent != null) handleSleep(intent)
             val saved = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             // intent is null when Android restarts the service: use the saved settings.
             val bands = intent?.getFloatArrayExtra(EXTRA_BANDS_DB)
@@ -1043,7 +1230,16 @@ class MainActivity : AppCompatActivity() {
             )
             @Suppress("DEPRECATION")
             val stopAction = Notification.Action.Builder(android.R.drawable.ic_media_pause, "إيقاف", stop).build()
+            // The notification counts down by itself.
+            val left = sleepLeftMs()
+            if (left > 0L) {
+                builder.setUsesChronometer(true)
+                    .setChronometerCountDown(true)
+                    .setShowWhen(true)
+                    .setWhen(System.currentTimeMillis() + left)
+            }
             return builder
+                .setOnlyAlertOnce(true)
                 .setContentIntent(open)
                 .addAction(stopAction)
                 .setContentTitle("AboGad EQ")
@@ -1054,7 +1250,10 @@ class MainActivity : AppCompatActivity() {
 
         override fun onDestroy() {
             running = false
-            main.removeCallbacks(sleepNow)
+            main.removeCallbacks(sleepTick)
+            main.removeCallbacks(afterPause)
+            restoreVolume()
+            sleepEndAt = 0L
             if (receiverRegistered) {
                 try { unregisterReceiver(routeReceiver) } catch (_: Exception) {}
                 receiverRegistered = false
@@ -1070,6 +1269,16 @@ class MainActivity : AppCompatActivity() {
         companion object {
             @Volatile
             var running = false
+
+            /** When the sleep timer ends (time since the phone started), 0 if off. */
+            @Volatile
+            var sleepEndAt = 0L
+
+            fun sleepLeftMs(): Long =
+                if (sleepEndAt == 0L) 0L else maxOf(0L, sleepEndAt - SystemClock.elapsedRealtime())
+
+            const val EXTRA_SLEEP_MODE = "extra_sleep_mode"
+            const val EXTRA_SLEEP_ADD = "extra_sleep_add"
             const val EXTRA_BANDS_DB = "extra_bands_db"
             const val EXTRA_BASS_STRENGTH = "extra_bass_strength"
             const val EXTRA_BOOST_MB = "extra_boost_mb"
