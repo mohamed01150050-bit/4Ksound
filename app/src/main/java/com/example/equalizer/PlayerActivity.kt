@@ -12,6 +12,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.app.AlertDialog
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
@@ -26,14 +29,21 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.net.Uri
 import android.provider.MediaStore
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
+import android.util.LruCache
+import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
@@ -42,6 +52,9 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.Executors
 
 data class Track(
     val id: Long,
@@ -49,11 +62,38 @@ data class Track(
     val artist: String,
     val album: String,
     val folder: String,
-    val duration: Int
+    val duration: Int,
+    val albumId: Long,
+    val added: Long
 )
 
+/** Keeps the screen below the notification bar and above the gesture bar. */
+@Suppress("DEPRECATION")
+fun keepClearOfSystemBars(view: View) {
+    view.setOnApplyWindowInsetsListener { v, insets ->
+        v.setPadding(
+            insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+            insets.systemWindowInsetRight, insets.systemWindowInsetBottom
+        )
+        insets.consumeSystemWindowInsets()
+    }
+    view.post { view.requestApplyInsets() }
+}
+
+private class Playlist(var name: String, val ids: MutableList<Long>)
+
 /** One line in a list: a song, or a group (artist, album, folder). */
-private class Row(val title: String, val sub: String, val icon: String, val onClick: () -> Unit)
+private class Row(
+    val title: String,
+    val sub: String,
+    val icon: String,
+    val track: Track? = null,
+    val onLong: (() -> Unit)? = null,
+    val onClick: () -> Unit
+)
+
+private const val FAVORITES = "المفضلة"
+private const val RECENT = "المضافة حديثاً"
 
 private fun timeText(ms: Int): String {
     val total = ms / 1000
@@ -76,9 +116,22 @@ class PlayerActivity : AppCompatActivity() {
     private val tabButtons = mutableListOf<Button>()
 
     private var tracks: List<Track> = emptyList()
-    private var tab = 0        // 0 library, 1 folders, 2 me
+    private var tab = 0        // 0 library, 1 playlists, 2 folders, 3 me
     private var chip = 0       // 0 songs, 1 artists, 2 albums
     private var group: String? = null
+    private var query = ""
+    private var searching = false
+    private lateinit var searchRow: LinearLayout
+    private lateinit var searchBox: EditText
+    private lateinit var miniArt: ImageView
+    private var nowArt: ImageView? = null
+    private var nowFav: Button? = null
+    private var shownTrack = -1L
+
+    // Album pictures are read in the background and kept for reuse.
+    private val artCache = LruCache<Long, Bitmap>(80)
+    private val noArt = HashSet<Long>()
+    private val artWorker = Executors.newSingleThreadExecutor()
 
     private var overlay: View? = null
     private var nowTitle: TextView? = null
@@ -102,6 +155,8 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PlayerService.shuffle = prefs.getBoolean("shuffle", false)
+        PlayerService.repeat = prefs.getInt("repeat", 1).coerceIn(0, 2)
         build()
         if (savedInstanceState == null) {
             showSplash()
@@ -143,7 +198,34 @@ class PlayerActivity : AppCompatActivity() {
             render()
         }
         header.addView(backBtn, LinearLayout.LayoutParams(dp(72), dp(40)))
+        header.addView(flat("🔍", 20f) { toggleSearch() }, LinearLayout.LayoutParams(dp(48), dp(44)))
         root.addView(header)
+
+        searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), dp(6))
+            visibility = if (searching) View.VISIBLE else View.GONE
+        }
+        searchBox = EditText(this).apply {
+            hint = "دوّر على أغنية أو فنان"
+            maxLines = 1
+            setSingleLine()
+            setText(query)
+            setTextColor(col(look.text))
+            setHintTextColor(col(look.accent))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    query = s?.toString()?.trim() ?: ""
+                    render()
+                }
+            })
+        }
+        searchRow.addView(searchBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        searchRow.addView(flat("✕", 18f) { toggleSearch() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        root.addView(searchRow)
 
         chips = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -162,6 +244,8 @@ class PlayerActivity : AppCompatActivity() {
             visibility = View.GONE
             setOnClickListener { showNowPlaying() }
         }
+        miniArt = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        miniBar.addView(miniArt, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(10) })
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         miniTitle = oneLine(label("", 15f, look.text))
         miniArtist = oneLine(label("", 12f, look.accent))
@@ -177,7 +261,7 @@ class PlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(col(look.surface))
         }
-        listOf("🎵\nالمكتبة", "📁\nمجلدات", "👤\nلي").forEachIndexed { index, name ->
+        listOf("🎵\nالمكتبة", "📋\nالقوايم", "📁\nمجلدات", "👤\nلي").forEachIndexed { index, name ->
             val button = flat(name, 13f) {
                 tab = index
                 group = null
@@ -188,12 +272,11 @@ class PlayerActivity : AppCompatActivity() {
         }
         root.addView(tabs)
 
-        frame = FrameLayout(this).apply {
-            setBackgroundColor(col(look.bg))
-            fitsSystemWindows = true
-        }
+        frame = FrameLayout(this).apply { setBackgroundColor(col(look.bg)) }
         frame.addView(root)
+        keepClearOfSystemBars(frame)
         setContentView(frame)
+        shownTrack = -1L
         paintSystemBars()
         render()
     }
@@ -255,14 +338,14 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun render() {
-        titleText.text = group ?: listOf("المكتبة", "مجلدات", "لي")[tab]
-        backBtn.visibility = if (group != null) View.VISIBLE else View.GONE
+        titleText.text = group ?: listOf("المكتبة", "قوايم التشغيل", "مجلدات", "لي")[tab]
+        backBtn.visibility = if (group != null && query.isEmpty()) View.VISIBLE else View.GONE
         tabButtons.forEachIndexed { index, button ->
             button.setTextColor(col(if (index == tab) look.accent else look.text))
         }
 
         chips.removeAllViews()
-        chips.visibility = if (tab == 0 && group == null) View.VISIBLE else View.GONE
+        chips.visibility = if (tab == 0 && group == null && query.isEmpty()) View.VISIBLE else View.GONE
         listOf("الأغاني", "الفنانين", "الألبومات").forEachIndexed { index, name ->
             val button = flat(name, 13f) {
                 chip = index
@@ -279,15 +362,25 @@ class PlayerActivity : AppCompatActivity() {
 
         content.removeAllViews()
         when {
-            tab == 2 -> content.addView(mePage())
+            query.isNotEmpty() -> content.addView(list(songs {
+                it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true)
+            }))
+            tab == 3 -> content.addView(mePage())
             !hasAudioPermission() -> content.addView(message("محتاج إذن علشان أقرا أغاني موبايلك. دوس هنا.") { askPermissions() })
             tracks.isEmpty() -> content.addView(message("مفيش أغاني على الموبايل.") { loadTracks() })
-            tab == 1 -> content.addView(list(if (group == null) groups({ it.folder }, "📁") else songs { it.folder == group }))
+            tab == 1 -> content.addView(list(if (group == null) playlistRows() else playlistSongs(group ?: "")))
+            tab == 2 -> content.addView(list(if (group == null) groups({ it.folder }, "📁") else songs { it.folder == group }))
             group != null -> content.addView(list(songs { if (chip == 1) it.artist == group else it.album == group }))
             chip == 1 -> content.addView(list(groups({ it.artist }, "🎤")))
             chip == 2 -> content.addView(list(groups({ it.album }, "💿")))
             else -> content.addView(list(songs { true }))
         }
+    }
+
+    private fun toggleSearch() {
+        searching = !searching
+        searchRow.visibility = if (searching) View.VISIBLE else View.GONE
+        if (searching) searchBox.requestFocus() else searchBox.setText("")
     }
 
     private fun message(text: String, onClick: () -> Unit) = label(text, 15f, look.text).apply {
@@ -296,12 +389,15 @@ class PlayerActivity : AppCompatActivity() {
         setOnClickListener { onClick() }
     }
 
-    private fun songs(filter: (Track) -> Boolean): List<Row> {
-        val queue = tracks.filter(filter)
-        return queue.mapIndexed { index, track ->
-            Row(track.title, "${track.artist}  •  ${timeText(track.duration)}", "♪") { play(queue, index) }
+    private fun songRows(queue: List<Track>, playlist: Playlist? = null): List<Row> =
+        queue.mapIndexed { index, track ->
+            Row(
+                track.title, "${track.artist}  •  ${timeText(track.duration)}", "♪", track,
+                { songMenu(track, playlist) }
+            ) { play(queue, index) }
         }
-    }
+
+    private fun songs(filter: (Track) -> Boolean): List<Row> = songRows(tracks.filter(filter))
 
     private fun groups(key: (Track) -> String, icon: String): List<Row> =
         tracks.groupBy(key).toList().sortedBy { it.first.lowercase() }.map { (name, list) ->
@@ -310,6 +406,212 @@ class PlayerActivity : AppCompatActivity() {
                 render()
             }
         }
+
+    // ---- favourites and playlists
+
+    private fun favoriteIds(): Set<String> = prefs.getStringSet("fav_tracks", emptySet()) ?: emptySet()
+
+    private fun toggleFavorite(track: Track) {
+        val set = HashSet(favoriteIds())
+        if (!set.remove(track.id.toString())) set.add(track.id.toString())
+        prefs.edit().putStringSet("fav_tracks", set).apply()
+        shownTrack = -1L
+        syncPlayer()
+        if (tab == 1) render()
+    }
+
+    private fun playlists(): MutableList<Playlist> {
+        val result = mutableListOf<Playlist>()
+        try {
+            val arr = JSONArray(prefs.getString("playlists", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ids = o.optJSONArray("ids") ?: JSONArray()
+                result.add(
+                    Playlist(o.optString("name", "قايمة"), MutableList(ids.length()) { ids.optLong(it, 0L) })
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return result
+    }
+
+    private fun savePlaylists(all: List<Playlist>) {
+        val arr = JSONArray()
+        all.forEach { playlist ->
+            val ids = JSONArray()
+            playlist.ids.forEach { ids.put(it) }
+            arr.put(JSONObject().put("name", playlist.name).put("ids", ids))
+        }
+        prefs.edit().putString("playlists", arr.toString()).apply()
+    }
+
+    private fun favoriteTracks(): List<Track> {
+        val set = favoriteIds()
+        return tracks.filter { it.id.toString() in set }
+    }
+
+    private fun recentTracks(): List<Track> = tracks.sortedByDescending { it.added }.take(50)
+
+    private fun playlistRows(): List<Row> {
+        val rows = mutableListOf(
+            Row("+ قايمة جديدة", "", "➕") { newPlaylist(null) },
+            Row(FAVORITES, "${favoriteTracks().size} أغنية", "❤") {
+                group = FAVORITES
+                render()
+            },
+            Row(RECENT, "${recentTracks().size} أغنية", "🕒") {
+                group = RECENT
+                render()
+            }
+        )
+        playlists().forEach { playlist ->
+            rows.add(
+                Row(playlist.name, "${playlist.ids.size} أغنية  •  دوسة مطولة للحذف", "📋", null,
+                    { deletePlaylist(playlist.name) }) {
+                    group = playlist.name
+                    render()
+                }
+            )
+        }
+        return rows
+    }
+
+    private fun playlistSongs(name: String): List<Row> {
+        if (name == FAVORITES) return songRows(favoriteTracks())
+        if (name == RECENT) return songRows(recentTracks())
+        val playlist = playlists().find { it.name == name } ?: return emptyList()
+        val byId = tracks.associateBy { it.id }
+        return songRows(playlist.ids.mapNotNull { byId[it] }, playlist)
+    }
+
+    private fun darkDialog() = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+
+    private fun newPlaylist(first: Track?) {
+        val input = EditText(this).apply {
+            hint = "اسم القايمة"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+        }
+        darkDialog()
+            .setTitle("قايمة جديدة")
+            .setView(input)
+            .setPositiveButton("حفظ") { _, _ ->
+                val all = playlists()
+                var name = input.text.toString().trim().ifEmpty { "قايمتي" }
+                var number = 2
+                while (name == FAVORITES || name == RECENT || all.any { it.name == name }) {
+                    name = "${name.substringBefore(" (")} (${number++})"
+                }
+                all.add(Playlist(name, if (first != null) mutableListOf(first.id) else mutableListOf()))
+                savePlaylists(all)
+                render()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun deletePlaylist(name: String) {
+        darkDialog()
+            .setTitle("حذف القايمة")
+            .setMessage("تحذف \"$name\"؟ الأغاني نفسها مش هتتمسح.")
+            .setPositiveButton("حذف") { _, _ ->
+                savePlaylists(playlists().filter { it.name != name })
+                render()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun addToPlaylist(track: Track) {
+        val all = playlists()
+        val names = (listOf("+ قايمة جديدة") + all.map { it.name }).toTypedArray()
+        darkDialog()
+            .setTitle("ضيف لقايمة")
+            .setItems(names) { _, which ->
+                if (which == 0) {
+                    newPlaylist(track)
+                } else {
+                    val playlist = all[which - 1]
+                    if (track.id !in playlist.ids) playlist.ids.add(track.id)
+                    savePlaylists(all)
+                    render()
+                }
+            }
+            .show()
+    }
+
+    // Long press on a song.
+    private fun songMenu(track: Track, playlist: Playlist?) {
+        val isFavorite = track.id.toString() in favoriteIds()
+        val items = mutableListOf<Pair<String, () -> Unit>>(
+            (if (isFavorite) "💔 شيل من المفضلة" else "❤ ضيف للمفضلة") to { toggleFavorite(track) },
+            "📋 ضيف لقايمة" to { addToPlaylist(track) },
+            "⏭ شغلها بعد دي" to { playNext(track) }
+        )
+        if (playlist != null) {
+            items.add("➖ شيلها من القايمة" to {
+                val all = playlists()
+                all.find { it.name == playlist.name }?.ids?.remove(track.id)
+                savePlaylists(all)
+                render()
+            })
+        }
+        darkDialog()
+            .setTitle(track.title)
+            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
+            .show()
+    }
+
+    private fun playNext(track: Track) {
+        if (PlayerService.current() == null) {
+            play(listOf(track), 0)
+            return
+        }
+        val queue = PlayerService.queue.toMutableList()
+        queue.add(PlayerService.index + 1, track)
+        PlayerService.queue = queue
+        PlayerService.original = PlayerService.original + track
+    }
+
+    // ---- album pictures
+
+    private fun loadArtBitmap(track: Track): Bitmap? = try {
+        if (Build.VERSION.SDK_INT >= 29) {
+            contentResolver.loadThumbnail(
+                ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, track.id),
+                Size(300, 300), null
+            )
+        } else {
+            val uri = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), track.albumId)
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun showArt(view: ImageView, track: Track) {
+        view.tag = track.id
+        val cached = artCache.get(track.id)
+        if (cached != null) {
+            view.setImageBitmap(cached)
+            return
+        }
+        view.setImageResource(android.R.drawable.ic_media_play)
+        if (track.id in noArt) return
+        artWorker.execute {
+            val bitmap = loadArtBitmap(track)
+            ui.post {
+                if (bitmap == null) {
+                    noArt.add(track.id)
+                } else {
+                    artCache.put(track.id, bitmap)
+                    // The line may show another song by now.
+                    if (view.tag == track.id) view.setImageBitmap(bitmap)
+                }
+            }
+        }
+    }
 
     // A ListView only builds the lines on screen, so hundreds of songs stay smooth.
     private fun list(rows: List<Row>): ListView {
@@ -325,14 +627,27 @@ class PlayerActivity : AppCompatActivity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(16), dp(9), dp(16), dp(9))
-                    addView(label("", 22f, look.accent), LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.WRAP_CONTENT))
+                    val left = FrameLayout(this@PlayerActivity)
+                    left.addView(label("", 22f, look.accent).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(dp(46), dp(46)))
+                    left.addView(
+                        ImageView(this@PlayerActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP },
+                        FrameLayout.LayoutParams(dp(46), dp(46))
+                    )
+                    addView(left, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(12) })
                     val texts = LinearLayout(this@PlayerActivity).apply { orientation = LinearLayout.VERTICAL }
                     texts.addView(oneLine(label("", 15f, look.text)))
                     texts.addView(oneLine(label("", 12f, look.text).apply { alpha = 0.6f }))
                     addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 }
                 val row = rows[position]
-                (line.getChildAt(0) as TextView).text = row.icon
+                val left = line.getChildAt(0) as FrameLayout
+                val symbol = left.getChildAt(0) as TextView
+                val picture = left.getChildAt(1) as ImageView
+                symbol.text = row.icon
+                val track = row.track
+                symbol.visibility = if (track == null) View.VISIBLE else View.GONE
+                picture.visibility = if (track == null) View.GONE else View.VISIBLE
+                if (track != null) showArt(picture, track)
                 val texts = line.getChildAt(1) as LinearLayout
                 (texts.getChildAt(0) as TextView).text = row.title
                 (texts.getChildAt(1) as TextView).text = row.sub
@@ -340,6 +655,10 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         view.setOnItemClickListener { _, _, position, _ -> rows[position].onClick() }
+        view.setOnItemLongClickListener { _, _, position, _ ->
+            rows[position].onLong?.invoke()
+            true
+        }
         return view
     }
 
@@ -419,6 +738,8 @@ class PlayerActivity : AppCompatActivity() {
         overlay?.let { frame.removeView(it) }
         overlay = null
         nowSeek = null
+        nowArt = null
+        nowFav = null
         nowTitle = null
         nowArtist = null
         nowPlay = null
@@ -429,6 +750,7 @@ class PlayerActivity : AppCompatActivity() {
     override fun onBackPressed() {
         when {
             overlay != null -> closeOverlay()
+            searching -> toggleSearch()
             group != null -> {
                 group = null
                 render()
@@ -474,11 +796,14 @@ class PlayerActivity : AppCompatActivity() {
             setOnClickListener { }
         }
         page.addView(flat("⌄  إغلاق", 15f) { closeOverlay() }, LinearLayout.LayoutParams(dp(120), dp(40)))
+        val art = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = card(look.surface, look.line)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        nowArt = art
         page.addView(
-            label("♪", 110f, look.accent).apply {
-                gravity = Gravity.CENTER
-                background = card(look.surface, look.line)
-            },
+            art,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(12), 0, dp(20)) }
         )
         nowTitle = oneLine(label("", 20f, look.text)).apply { gravity = Gravity.CENTER }
@@ -516,18 +841,51 @@ class PlayerActivity : AppCompatActivity() {
         controls.addView(playBtn, LinearLayout.LayoutParams(dp(100), dp(70)))
         controls.addView(flat("⏭", 30f) { command(PlayerService.ACTION_NEXT) }, LinearLayout.LayoutParams(dp(80), dp(70)))
         page.addView(controls)
+
+        val modes = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val shuffle = flat("", 13f) {}
+        val repeat = flat("", 13f) {}
+        fun syncModes() {
+            shuffle.text = if (PlayerService.shuffle) "🔀 عشوائي: شغال" else "🔀 عشوائي: لأ"
+            shuffle.setTextColor(col(if (PlayerService.shuffle) look.accent else look.text))
+            repeat.text = listOf("➡ من غير تكرار", "🔁 تكرار الكل", "🔂 تكرار الأغنية")[PlayerService.repeat]
+            repeat.setTextColor(col(if (PlayerService.repeat != 0) look.accent else look.text))
+        }
+        shuffle.setOnClickListener {
+            PlayerService.setShuffled(!PlayerService.shuffle)
+            prefs.edit().putBoolean("shuffle", PlayerService.shuffle).apply()
+            syncModes()
+        }
+        repeat.setOnClickListener {
+            PlayerService.repeat = (PlayerService.repeat + 1) % 3
+            prefs.edit().putInt("repeat", PlayerService.repeat).apply()
+            syncModes()
+        }
+        syncModes()
+        val favorite = flat("♡", 28f) { PlayerService.current()?.let { toggleFavorite(it) } }
+        nowFav = favorite
+        modes.addView(shuffle, LinearLayout.LayoutParams(0, dp(46), 1f))
+        modes.addView(favorite, LinearLayout.LayoutParams(dp(64), dp(52)))
+        modes.addView(repeat, LinearLayout.LayoutParams(0, dp(46), 1f))
+        page.addView(modes)
         page.addView(flat("🎚  ضبط الصوت", 15f) { openEq("") }, LinearLayout.LayoutParams(dp(200), dp(46)))
 
         overlay = page
         frame.addView(page)
+        shownTrack = -1L
         syncPlayer()
     }
 
     // ---- playing
 
     private fun play(queue: List<Track>, index: Int) {
+        PlayerService.original = queue
         PlayerService.queue = queue
         PlayerService.index = index
+        if (PlayerService.shuffle) PlayerService.setShuffled(true)
         command(PlayerService.ACTION_PLAY)
     }
 
@@ -549,6 +907,13 @@ class PlayerActivity : AppCompatActivity() {
         miniTitle.text = track.title
         miniArtist.text = track.artist
         miniPlay.text = icon
+        if (track.id != shownTrack) {
+            shownTrack = track.id
+            showArt(miniArt, track)
+            nowArt?.let { showArt(it, track) }
+            val isFavorite = track.id.toString() in favoriteIds()
+            nowFav?.text = if (isFavorite) "❤" else "♡"
+        }
         nowTitle?.text = track.title
         nowArtist?.text = track.artist
         nowPlay?.text = icon
@@ -620,7 +985,9 @@ class PlayerActivity : AppCompatActivity() {
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.DATA,
-            MediaStore.Audio.Media.DURATION
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.DATE_ADDED
         )
         try {
             contentResolver.query(
@@ -640,7 +1007,9 @@ class PlayerActivity : AppCompatActivity() {
                             c.getString(2) ?: "غير معروف",
                             c.getString(3) ?: "غير معروف",
                             folder.ifEmpty { "الموبايل" },
-                            c.getInt(5)
+                            c.getInt(5),
+                            c.getLong(6),
+                            c.getLong(7)
                         )
                     )
                 }
@@ -742,7 +1111,7 @@ class PlayerService : Service() {
                 it.start()
                 update()
             }
-            next.setOnCompletionListener { step(1) }
+            next.setOnCompletionListener { songEnded() }
             next.setOnErrorListener { _, _, _ ->
                 skipBroken()
                 true
@@ -752,6 +1121,17 @@ class PlayerService : Service() {
             skipBroken()
         }
         update()
+    }
+
+    private fun songEnded() {
+        when {
+            repeat == 2 -> open()
+            repeat == 0 && index >= queue.size - 1 -> {
+                seekTo(0)
+                pause()
+            }
+            else -> step(1)
+        }
     }
 
     // A file that cannot be played is skipped, but not forever.
@@ -897,6 +1277,21 @@ class PlayerService : Service() {
         var index = 0
         var playing = false
         var instance: PlayerService? = null
+        var original: List<Track> = emptyList()
+        var shuffle = false
+        var repeat = 1      // 0 off, 1 all, 2 one song
+
+        /** Mixes the songs after the playing one, or puts the old order back. */
+        fun setShuffled(on: Boolean) {
+            shuffle = on
+            val playingTrack = current() ?: return
+            queue = if (on) {
+                listOf(playingTrack) + original.filter { it.id != playingTrack.id }.shuffled()
+            } else {
+                original
+            }
+            index = maxOf(0, queue.indexOfFirst { it.id == playingTrack.id })
+        }
 
         fun current(): Track? = queue.getOrNull(index)
     }
