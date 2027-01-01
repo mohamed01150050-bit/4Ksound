@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothA2dp
 import android.content.BroadcastReceiver
@@ -16,16 +17,19 @@ import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -75,30 +79,97 @@ private fun parseBands(csv: String?): List<Float>? {
 
 private fun formatDb(db: Float): String = String.format(Locale.US, "%.1f", db)
 
+/** One look of the app: colours, button shape and slider shape. */
+data class Look(
+    val name: String,
+    val bg: String,
+    val surface: String,
+    val line: String,
+    val accent: String,
+    val accent2: String,
+    val text: String,
+    val onAccent: String,
+    // Corner sizes: top-left, top-right, bottom-right, bottom-left.
+    val corners: IntArray,
+    val borderDp: Int,
+    val outline: Boolean,
+    val thumb: Int,
+    val trackDp: Float,
+    val light: Boolean = false
+)
+
+private const val THUMB_CIRCLE = 0
+private const val THUMB_SQUARE = 1
+private const val THUMB_BAR = 2
+private const val THUMB_DIAMOND = 3
+private const val THUMB_RING = 4
+
+private fun corners(a: Int, b: Int = a, c: Int = a, d: Int = b) = intArrayOf(a, b, c, d)
+
+private val LOOKS = listOf(
+    Look("أخضر", "#000000", "#151515", "#3A3A3A", "#22C55E", "#22C55E", "#FFFFFF", "#000000",
+        corners(28), 1, false, THUMB_CIRCLE, 6f),
+    Look("أزرق", "#06111F", "#0E2138", "#1F4470", "#38BDF8", "#2563EB", "#FFFFFF", "#04101D",
+        corners(12), 1, false, THUMB_BAR, 8f),
+    Look("أحمر", "#0D0303", "#1C0A0A", "#5C1A1A", "#EF4444", "#991B1B", "#FFFFFF", "#FFFFFF",
+        corners(2), 2, false, THUMB_SQUARE, 6f),
+    Look("بنفسجي", "#0F0A1F", "#1D1438", "#46307A", "#A78BFA", "#7C3AED", "#FFFFFF", "#12082A",
+        corners(28, 6), 1, false, THUMB_DIAMOND, 5f),
+    Look("برتقالي", "#140B02", "#241505", "#6B3E0C", "#FB923C", "#EA580C", "#FFFFFF", "#1A0C00",
+        corners(6, 24), 2, false, THUMB_RING, 10f),
+    Look("وردي", "#1A0712", "#2B0E1F", "#6E2450", "#F472B6", "#DB2777", "#FFFFFF", "#23020F",
+        corners(40, 40, 8, 40), 1, false, THUMB_CIRCLE, 12f),
+    Look("ذهبي", "#0B0904", "#17130A", "#8A6D1F", "#FACC15", "#B8860B", "#FDF6DC", "#1A1400",
+        corners(10), 2, true, THUMB_DIAMOND, 4f),
+    Look("سماوي", "#021414", "#062424", "#0F5C5C", "#2DD4BF", "#0891B2", "#FFFFFF", "#01201C",
+        corners(0, 20, 0, 20), 1, false, THUMB_BAR, 5f),
+    Look("أبيض", "#F4F5F7", "#FFFFFF", "#D4D7DD", "#2563EB", "#1D4ED8", "#111827", "#FFFFFF",
+        corners(18), 1, false, THUMB_RING, 6f, true),
+    Look("جيمنج نيون", "#05010F", "#0D0620", "#00F0FF", "#39FF14", "#00F0FF", "#FFFFFF", "#04120A",
+        corners(0, 14), 2, true, THUMB_SQUARE, 3f)
+)
+
+private val CATEGORIES = listOf("ألعاب", "بيس", "أغاني عربي", "أغاني وموسيقى", "أفلام وفيديو", "قرآن وكلام", "سماعات وعام")
+
+private fun categoryOf(name: String): String = when {
+    name.startsWith("ببجي") || name in listOf("فري فاير", "كول أوف ديوتي", "فورتنايت",
+        "بيس - ملعب الكورة", "سباق عربيات", "تعليق المباريات") -> "ألعاب"
+    name in listOf("بيس قوي", "بيس عميق", "بيس جامد جداً", "دق العربية") -> "بيس"
+    name in listOf("مهرجانات", "شعبي", "راي", "طرب", "أغاني عربي", "خليجي") -> "أغاني عربي"
+    name in listOf("صوت المغني", "روك", "ميتال", "بوب", "راب وتراب", "حفلات ودي جي", "ريمكس",
+        "جاز", "كلاسيك", "هادي - عزف", "روقان") -> "أغاني وموسيقى"
+    name in listOf("أفلام سينما", "أفلام أكشن", "أفلام رعب", "مسلسلات - كلام واضح", "يوتيوب") -> "أفلام وفيديو"
+    name in listOf("قرآن", "أناشيد", "بودكاست وراديو", "مكالمات - صوت واضح") -> "قرآن وكلام"
+    else -> "سماعات وعام"
+}
+
 /** All ten sliders are drawn by this one light view. */
-class EqSlidersView(context: Context) : View(context) {
+class EqSlidersView(context: Context, private val look: Look) : View(context) {
 
     private val labels = arrayOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
     private val values = FloatArray(BAND_COUNT)
     private val density = resources.displayMetrics.density
-    private val green = Color.parseColor("#22C55E")
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#2A2A2A")
-        strokeWidth = 6f * density
-        strokeCap = Paint.Cap.ROUND
+        color = Color.parseColor(if (look.light) "#E2E5EA" else "#2A2A2A")
+        strokeWidth = look.trackDp * density
+        strokeCap = if (look.corners[0] < 8) Paint.Cap.BUTT else Paint.Cap.ROUND
     }
-    private val fillPaint = Paint(trackPaint).apply { color = green }
-    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val fillPaint = Paint(trackPaint).apply { color = Color.parseColor(look.accent) }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor(if (look.light) look.accent else "#FFFFFF")
+    }
+    private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor(look.surface) }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = Color.parseColor(look.text)
         textAlign = Paint.Align.CENTER
         textSize = 11f * density
     }
     private val zeroPaint = Paint().apply {
-        color = Color.parseColor("#555555")
+        color = Color.parseColor(look.line)
         strokeWidth = density
     }
+    private val diamond = Path()
 
     private var activeBand = -1
 
@@ -118,6 +189,28 @@ class EqSlidersView(context: Context) : View(context) {
     private fun yFor(db: Float): Float =
         trackBottom() - (db + 12f) / 24f * (trackBottom() - trackTop())
 
+    private fun drawThumb(canvas: Canvas, x: Float, y: Float) {
+        val r = 11f * density
+        when (look.thumb) {
+            THUMB_SQUARE -> canvas.drawRect(x - r, y - r, x + r, y + r, thumbPaint)
+            THUMB_BAR -> canvas.drawRect(x - r * 1.25f, y - r / 2f, x + r * 1.25f, y + r / 2f, thumbPaint)
+            THUMB_DIAMOND -> {
+                diamond.reset()
+                diamond.moveTo(x, y - r * 1.25f)
+                diamond.lineTo(x + r * 1.1f, y)
+                diamond.lineTo(x, y + r * 1.25f)
+                diamond.lineTo(x - r * 1.1f, y)
+                diamond.close()
+                canvas.drawPath(diamond, thumbPaint)
+            }
+            THUMB_RING -> {
+                canvas.drawCircle(x, y, r, thumbPaint)
+                canvas.drawCircle(x, y, r * 0.55f, holePaint)
+            }
+            else -> canvas.drawCircle(x, y, r, thumbPaint)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         val colWidth = width / BAND_COUNT.toFloat()
         val zeroY = yFor(0f)
@@ -127,12 +220,11 @@ class EqSlidersView(context: Context) : View(context) {
             val y = yFor(values[i])
             canvas.drawLine(x, trackTop(), x, trackBottom(), trackPaint)
             canvas.drawLine(x, zeroY, x, y, fillPaint)
-            canvas.drawCircle(x, y, 11f * density, thumbPaint)
+            drawThumb(canvas, x, y)
             canvas.drawText(formatDb(values[i]), x, 14f * density, textPaint)
             canvas.drawText(labels[i], x, height - 8f * density, textPaint)
         }
     }
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -163,15 +255,11 @@ class EqSlidersView(context: Context) : View(context) {
 
 class MainActivity : AppCompatActivity() {
 
-    private val colorBlack = Color.parseColor("#000000")
-    private val colorSurface = Color.parseColor("#151515")
-    private val colorWhite = Color.parseColor("#FFFFFF")
-    private val colorGreen = Color.parseColor("#22C55E")
-    private val colorGrey = Color.parseColor("#3A3A3A")
-
+    private lateinit var look: Look
     private lateinit var statusText: TextView
     private lateinit var powerBtn: Button
     private lateinit var presetBtn: Button
+    private lateinit var favBtn: Button
     private lateinit var deleteBtn: Button
     private lateinit var sliders: EqSlidersView
 
@@ -179,26 +267,30 @@ class MainActivity : AppCompatActivity() {
     private var activePresetName: String = "مسطح"
 
     private var bassStrength = 500
+    private var boostPercent = 0
 
     private var lastSendTime = 0L
 
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun col(hex: String): Int = Color.parseColor(hex)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
 
+        look = LOOKS[prefs.getInt("look", 0).coerceIn(0, LOOKS.size - 1)]
         presets = loadAllPresets().toMutableList()
         activePresetName = prefs.getString("active_preset", null) ?: "مسطح"
         // A name saved by an older version no longer exists: show it as custom.
         if (presets.none { it.name == activePresetName }) activePresetName = "Custom"
         bassStrength = prefs.getInt("fx_bass", 500)
+        boostPercent = prefs.getInt("boost_pct", 0)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(12), dp(8), dp(12), dp(12))
         }
 
         val header = LinearLayout(this).apply {
@@ -208,66 +300,53 @@ class MainActivity : AppCompatActivity() {
         header.addView(TextView(this).apply {
             text = "AboGad EQ"
             textSize = 22f
-            setTextColor(colorWhite)
+            setTextColor(col(look.text))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        statusText = TextView(this).apply { textSize = 13f }
+        statusText = TextView(this).apply {
+            textSize = 13f
+            setPadding(dp(8), 0, dp(8), 0)
+        }
         header.addView(statusText)
+        val menuBtn = button("⋮") { showMenu() }
+        menuBtn.textSize = 20f
+        header.addView(menuBtn, LinearLayout.LayoutParams(dp(44), dp(40)))
         root.addView(header, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
 
         powerBtn = button("") { togglePower() }
         powerBtn.textSize = 18f
-        root.addView(powerBtn, rowParams(dp(56)))
+        root.addView(powerBtn, rowParams(dp(52)))
 
-        val bassBox = LinearLayout(this).apply {
+        val soundBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(colorSurface, colorGrey, 16)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = shape(col(look.surface), col(look.line))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
-        val bassText = TextView(this).apply {
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(colorWhite)
-        }
-        fun showBass() {
-            bassText.text = "البيس: ${bassStrength / 10}%"
-        }
-        val bassBar = SeekBar(this).apply {
-            max = 100
-            progress = bassStrength / 10
-            progressTintList = ColorStateList.valueOf(colorGreen)
-            thumbTintList = ColorStateList.valueOf(colorGreen)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    bassStrength = progress * 10
-                    showBass()
-                    sendThrottled()
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    prefs.edit().putInt("fx_bass", bassStrength).apply()
-                    sendIfRunning()
-                }
-            })
-        }
-        showBass()
-        bassBox.addView(bassText)
-        bassBox.addView(bassBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)))
-        root.addView(bassBox, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
+        addSlider(soundBox, "البيس", bassStrength / 10,
+            { bassStrength = it * 10 },
+            { prefs.edit().putInt("fx_bass", bassStrength).apply() })
+        addSlider(soundBox, "تعلية الصوت", boostPercent,
+            { boostPercent = it },
+            { prefs.edit().putInt("boost_pct", boostPercent).apply() })
+        root.addView(soundBox, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        presetBtn = button("") { showPresetList() }
-        presetBtn.textSize = 16f
-        root.addView(presetBtn, rowParams(dp(48)))
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        presetBtn = button("") { showCategories() }
+        presetBtn.textSize = 15f
+        presetRow.addView(presetBtn, cellParams(1f, 8))
+        favBtn = button("☆") { toggleFavorite() }
+        favBtn.textSize = 20f
+        presetRow.addView(favBtn, LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.MATCH_PARENT))
+        root.addView(presetRow, rowParams(dp(46)))
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(button("حفظ") { showSaveDialog() }, cellParams(1f, 8))
-        actions.addView(button("تصفير") { selectPreset(EqPreset10("مسطح", List(BAND_COUNT) { 0f })) }, cellParams(1f, 0))
+        actions.addView(button("تصفير") { selectPreset(flat()) }, cellParams(1f, 0))
         deleteBtn = button("حذف") { confirmDelete() }
         actions.addView(deleteBtn, cellParams(1f, 0).apply { marginStart = dp(8) })
-        root.addView(actions, rowParams(dp(44)))
+        root.addView(actions, rowParams(dp(40)))
 
-        sliders = EqSlidersView(this)
-        sliders.background = rounded(colorSurface, colorGrey, 16)
+        sliders = EqSlidersView(this, look)
+        sliders.background = shape(col(look.surface), col(look.line), 14)
         sliders.setBands(
             parseBands(prefs.getString("bands_csv", null))
                 ?: presets.find { it.name == activePresetName }?.bandsDb
@@ -284,12 +363,28 @@ class MainActivity : AppCompatActivity() {
         root.addView(sliders, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val frame = FrameLayout(this).apply {
-            setBackgroundColor(colorBlack)
+            setBackgroundColor(col(look.bg))
             fitsSystemWindows = true
         }
         frame.addView(root)
         setContentView(frame)
+        paintSystemBars()
         syncPresetButton()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun paintSystemBars() {
+        window.decorView.setBackgroundColor(col(look.bg))
+        window.statusBarColor = col(look.bg)
+        window.navigationBarColor = col(look.bg)
+        var flags = 0
+        if (look.light) {
+            flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+        }
+        window.decorView.systemUiVisibility = flags
     }
 
     override fun onResume() {
@@ -297,9 +392,53 @@ class MainActivity : AppCompatActivity() {
         syncPower()
     }
 
+    // Also covers stopping from the notification while the app is open.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) syncPower()
+    }
+
+    private fun addSlider(
+        box: LinearLayout,
+        label: String,
+        start: Int,
+        onValue: (Int) -> Unit,
+        onSave: () -> Unit
+    ) {
+        val text = TextView(this).apply {
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(col(look.text))
+            this.text = "$label: $start%"
+        }
+        val bar = SeekBar(this).apply {
+            max = 100
+            progress = start
+            progressTintList = ColorStateList.valueOf(col(look.accent))
+            thumbTintList = ColorStateList.valueOf(col(look.accent))
+            // A clearly visible empty part of the line.
+            progressBackgroundTintList = ColorStateList.valueOf(col(if (look.light) "#9CA3AF" else "#BBBBBB"))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    onValue(progress)
+                    text.text = "$label: $progress%"
+                    sendThrottled()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    onSave()
+                    sendIfRunning()
+                }
+            })
+        }
+        box.addView(text)
+        box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(30)))
+    }
+
     private fun rowParams(height: Int) =
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height).apply {
-            bottomMargin = dp(10)
+            bottomMargin = dp(8)
         }
 
     private fun cellParams(weight: Float, marginEndDp: Int) =
@@ -307,26 +446,24 @@ class MainActivity : AppCompatActivity() {
             marginEnd = dp(marginEndDp)
         }
 
+    private fun shape(fill: Int, stroke: Int, maxCorner: Int = 40) = GradientDrawable().apply {
+        setColor(fill)
+        val r = FloatArray(8) { dp(minOf(look.corners[it / 2], maxCorner)).toFloat() }
+        cornerRadii = r
+        setStroke(dp(look.borderDp), stroke)
+    }
+
     private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label
         textSize = 13f
         isAllCaps = false
         stateListAnimator = null
+        minWidth = 0
+        minimumWidth = 0
         setPadding(dp(4), 0, dp(4), 0)
-        background = rounded(colorSurface, colorGrey, 24)
-        setTextColor(colorWhite)
+        background = shape(col(look.surface), col(if (look.outline) look.accent else look.line))
+        setTextColor(col(look.text))
         setOnClickListener { onClick() }
-    }
-
-    private fun rounded(fill: Int, stroke: Int, radiusDp: Int) = GradientDrawable().apply {
-        setColor(fill)
-        cornerRadius = dp(radiusDp).toFloat()
-        setStroke(dp(1), stroke)
-    }
-
-    private fun style(btn: Button, active: Boolean) {
-        btn.background = rounded(if (active) colorGreen else colorSurface, if (active) colorGreen else colorGrey, 24)
-        btn.setTextColor(if (active) colorBlack else colorWhite)
     }
 
     private fun togglePower() {
@@ -334,24 +471,52 @@ class MainActivity : AppCompatActivity() {
             stopService(Intent(this, EqualizerService::class.java))
             EqualizerService.running = false
         } else {
-            val intent = serviceIntent()
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
-                else startService(intent)
-                EqualizerService.running = true
-            } catch (_: Exception) {
-                EqualizerService.running = false
-            }
+            startEq(serviceIntent())
         }
         syncPower()
     }
 
+    private fun startEq(intent: Intent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+            else startService(intent)
+            EqualizerService.running = true
+        } catch (_: Exception) {
+            EqualizerService.running = false
+        }
+    }
+
     private fun syncPower() {
+        if (!::powerBtn.isInitialized) return
         val on = EqualizerService.running
         powerBtn.text = if (on) "إيقاف" else "تشغيل"
-        style(powerBtn, !on)
+        if (on) {
+            powerBtn.background = shape(col(look.surface), col(look.accent))
+            powerBtn.setTextColor(col(look.text))
+        } else {
+            powerBtn.background = shape(col(look.accent), col(look.accent)).apply {
+                orientation = GradientDrawable.Orientation.LEFT_RIGHT
+                colors = intArrayOf(col(look.accent), col(look.accent2))
+            }
+            powerBtn.setTextColor(col(look.onAccent))
+        }
         statusText.text = if (on) "● شغال" else "○ واقف"
-        statusText.setTextColor(if (on) colorGreen else Color.LTGRAY)
+        statusText.setTextColor(col(if (on) look.accent else look.text))
+    }
+
+    private fun serviceIntent() = Intent(this, EqualizerService::class.java).apply {
+        putExtra(EqualizerService.EXTRA_BANDS_DB, sliders.bands())
+        putExtra(EqualizerService.EXTRA_BASS_STRENGTH, bassStrength)
+        // 100% equals +15 dB.
+        putExtra(EqualizerService.EXTRA_BOOST_MB, boostPercent * 15)
+    }
+
+    private fun sendIfRunning() {
+        if (!EqualizerService.running) return
+        try {
+            startService(serviceIntent())
+        } catch (_: Exception) {
+        }
     }
 
     // While dragging, send at most about 16 updates a second.
@@ -363,22 +528,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun serviceIntent() = Intent(this, EqualizerService::class.java).apply {
-        putExtra(EqualizerService.EXTRA_BANDS_DB, sliders.bands())
-        putExtra(EqualizerService.EXTRA_BASS_STRENGTH, bassStrength)
-    }
+    private fun flat() = EqPreset10("مسطح", List(BAND_COUNT) { 0f })
 
-    private fun sendIfRunning() {
-        if (!EqualizerService.running) return
-        try {
-            startService(serviceIntent())
-        } catch (_: Exception) {
-        }
+    private fun shownName(name: String) = if (name == "Custom") "مخصص" else name
+
+    private fun favorites(): Set<String> = prefs.getStringSet("favorites", emptySet()) ?: emptySet()
+
+    private fun toggleFavorite() {
+        val set = HashSet(favorites())
+        if (!set.remove(activePresetName)) set.add(activePresetName)
+        prefs.edit().putStringSet("favorites", set).apply()
+        syncPresetButton()
     }
 
     private fun syncPresetButton() {
-        val shown = if (activePresetName == "Custom") "مخصص" else activePresetName
-        presetBtn.text = "النمط:  $shown  ▾"
+        presetBtn.text = "النمط:  ${shownName(activePresetName)}  ▾"
+        val isFav = activePresetName in favorites()
+        favBtn.text = if (isFav) "★" else "☆"
+        favBtn.setTextColor(col(if (isFav) look.accent else look.text))
         val preset = presets.find { it.name == activePresetName }
         deleteBtn.visibility =
             if (preset != null && preset.isCustom && preset.name != "Custom") View.VISIBLE else View.GONE
@@ -411,23 +578,102 @@ class MainActivity : AppCompatActivity() {
 
     private fun darkDialog() = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
 
-    private fun showPresetList() {
-        val names = presets.map {
-            when {
-                it.name == "Custom" -> "مخصص ★"
-                it.isCustom -> "${it.name} ★"
-                else -> it.name
-            }
-        }.toTypedArray()
-        val checked = presets.indexOfFirst { it.name == activePresetName }
+    private fun showCategories() {
+        val titles = arrayOf("★ المفضلة", "أنماطي") + CATEGORIES.toTypedArray()
         darkDialog()
-            .setTitle("اختار النمط")
-            .setSingleChoiceItems(names, checked) { dialog, which ->
-                selectPreset(presets[which])
-                dialog.dismiss()
+            .setTitle("اختار القسم")
+            .setItems(titles) { _, which ->
+                when (which) {
+                    0 -> showFavorites()
+                    1 -> showPresets("أنماطي", presets.filter { it.isCustom }, "لسه محفظتش أي نمط. اظبط السلايدرز ودوس حفظ.")
+                    else -> {
+                        val category = CATEGORIES[which - 2]
+                        showPresets(category, presets.filter { !it.isCustom && categoryOf(it.name) == category }, "")
+                    }
+                }
             }
             .setNegativeButton("إلغاء", null)
             .show()
+    }
+
+    private fun showFavorites() {
+        val set = favorites()
+        showPresets("المفضلة", presets.filter { it.name in set }, "مفيش مفضلة لسه. اختار نمط ودوس على النجمة ☆.")
+    }
+
+    private fun showPresets(title: String, list: List<EqPreset10>, emptyText: String) {
+        val builder = darkDialog().setTitle(title)
+        if (list.isEmpty()) {
+            builder.setMessage(emptyText)
+        } else {
+            val names = list.map { shownName(it.name) }.toTypedArray()
+            val checked = list.indexOfFirst { it.name == activePresetName }
+            builder.setSingleChoiceItems(names, checked) { dialog, which ->
+                selectPreset(list[which])
+                dialog.dismiss()
+            }
+        }
+        builder.setNegativeButton("رجوع") { _, _ -> showCategories() }.show()
+    }
+
+    private fun showMenu() {
+        val items = arrayOf("🎨 الأشكال", "★ المفضلة", "⏰ مؤقت النوم", "📤 مشاركة النمط", "❓ طريقة الاستخدام", "ℹ️ عن البرنامج")
+        darkDialog()
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showLooks()
+                    1 -> showFavorites()
+                    2 -> showSleepTimer()
+                    3 -> sharePreset()
+                    4 -> showText("طريقة الاستخدام",
+                        "١. شغّل أي أغنية أو لعبة.\n٢. دوس تشغيل.\n٣. اختار نمط أو حرك السلايدرز.\n٤. دوس حفظ لو عجبك.\n\nالنجمة بتضيف النمط للمفضلة.\nالصوت العالي أوي ممكن يشوّش ويأذي السمع.")
+                    else -> showText("عن البرنامج", "AboGad EQ\nإكولايزر ١٠ ترددات\nتطوير: محمد (AboGad)")
+                }
+            }
+            .show()
+    }
+
+    private fun showText(title: String, message: String) {
+        darkDialog().setTitle(title).setMessage(message).setPositiveButton("تمام", null).show()
+    }
+
+    private fun showLooks() {
+        val names = LOOKS.map { it.name }.toTypedArray()
+        darkDialog()
+            .setTitle("اختار الشكل")
+            .setSingleChoiceItems(names, LOOKS.indexOf(look)) { dialog, which ->
+                prefs.edit().putInt("look", which).apply()
+                dialog.dismiss()
+                recreate()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun showSleepTimer() {
+        val minutes = intArrayOf(15, 30, 60, 90, 0)
+        val names = arrayOf("بعد ١٥ دقيقة", "بعد ٣٠ دقيقة", "بعد ساعة", "بعد ساعة ونص", "إلغاء المؤقت")
+        darkDialog()
+            .setTitle("وقف الأغاني والبرنامج")
+            .setItems(names) { _, which ->
+                val value = minutes[which]
+                if (value == 0 && !EqualizerService.running) return@setItems
+                startEq(serviceIntent().putExtra(EqualizerService.EXTRA_SLEEP_MINUTES, value))
+                syncPower()
+                showText("مؤقت النوم", if (value == 0) "المؤقت اتلغى." else "تمام، ${names[which]}.")
+            }
+            .show()
+    }
+
+    private fun sharePreset() {
+        val labels = arrayOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
+        val bands = sliders.bands()
+        val lines = labels.indices.joinToString("\n") { "${labels[it]}Hz: ${formatDb(bands[it])}" }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "نمطي على AboGad EQ: ${shownName(activePresetName)}\n$lines")
+        }
+        startActivity(Intent.createChooser(send, "مشاركة"))
     }
 
     private fun showSaveDialog() {
@@ -463,7 +709,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("حذف") { _, _ ->
                 presets.removeAll { it.isCustom && it.name == name }
                 saveCustomPresets()
-                selectPreset(EqPreset10("مسطح", List(BAND_COUNT) { 0f }))
+                selectPreset(flat())
             }
             .setNegativeButton("إلغاء", null)
             .show()
@@ -579,9 +825,21 @@ class MainActivity : AppCompatActivity() {
         private var equalizer: Equalizer? = null
         private var dynamics: DynamicsProcessing? = null
         private var bassBoost: BassBoost? = null
+        private var loudness: LoudnessEnhancer? = null
 
         private var currentBands = FloatArray(BAND_COUNT)
         private var currentBass = 500
+        private var currentBoost = 0
+
+        private val main = Handler(Looper.getMainLooper())
+        private val sleepNow = Runnable {
+            // Taking audio focus pauses the music player, then the app stops.
+            @Suppress("DEPRECATION")
+            (getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+                .requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            running = false
+            stopSelf()
+        }
         private var ready = false
         private var receiverRegistered = false
 
@@ -634,13 +892,26 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+            if (intent?.action == ACTION_STOP) {
+                running = false
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            running = true
+            if (intent != null && intent.hasExtra(EXTRA_SLEEP_MINUTES)) {
+                main.removeCallbacks(sleepNow)
+                val minutes = intent.getIntExtra(EXTRA_SLEEP_MINUTES, 0)
+                if (minutes > 0) main.postDelayed(sleepNow, minutes * 60_000L)
+            }
             val saved = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             // intent is null when Android restarts the service: use the saved settings.
             val bands = intent?.getFloatArrayExtra(EXTRA_BANDS_DB)
                 ?: parseBands(saved.getString("bands_csv", null))?.toFloatArray()
                 ?: FloatArray(BAND_COUNT)
             val bass = intent?.getIntExtra(EXTRA_BASS_STRENGTH, 0) ?: saved.getInt("fx_bass", 500)
+            val boost = intent?.getIntExtra(EXTRA_BOOST_MB, 0) ?: (saved.getInt("boost_pct", 0) * 15)
             audio.post {
+                currentBoost = boost
                 currentBands = bands
                 currentBass = bass
                 applyAll()
@@ -675,6 +946,7 @@ class MainActivity : AppCompatActivity() {
                 try { equalizer = Equalizer(0, 0) } catch (_: Exception) {}
             }
             try { bassBoost = BassBoost(0, 0) } catch (_: Exception) {}
+            try { loudness = LoudnessEnhancer(0) } catch (_: Exception) {}
             ready = true
         }
 
@@ -721,15 +993,24 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (_: Exception) {
             }
+            try {
+                loudness?.let {
+                    it.setTargetGain(currentBoost)
+                    it.enabled = currentBoost > 0
+                }
+            } catch (_: Exception) {
+            }
         }
 
         private fun releaseEffects() {
             try { equalizer?.release() } catch (_: Exception) {}
             try { dynamics?.release() } catch (_: Exception) {}
             try { bassBoost?.release() } catch (_: Exception) {}
+            try { loudness?.release() } catch (_: Exception) {}
             equalizer = null
             dynamics = null
             bassBoost = null
+            loudness = null
             ready = false
         }
 
@@ -749,7 +1030,22 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 Notification.Builder(this)
             }
+            val open = PendingIntent.getActivity(
+                this, 0,
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val stop = PendingIntent.getService(
+                this, 1,
+                Intent(this, EqualizerService::class.java).setAction(ACTION_STOP),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            @Suppress("DEPRECATION")
+            val stopAction = Notification.Action.Builder(android.R.drawable.ic_media_pause, "إيقاف", stop).build()
             return builder
+                .setContentIntent(open)
+                .addAction(stopAction)
                 .setContentTitle("AboGad EQ")
                 .setContentText("الإكولايزر شغال")
                 .setSmallIcon(android.R.drawable.ic_media_play)
@@ -758,6 +1054,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onDestroy() {
             running = false
+            main.removeCallbacks(sleepNow)
             if (receiverRegistered) {
                 try { unregisterReceiver(routeReceiver) } catch (_: Exception) {}
                 receiverRegistered = false
@@ -775,6 +1072,9 @@ class MainActivity : AppCompatActivity() {
             var running = false
             const val EXTRA_BANDS_DB = "extra_bands_db"
             const val EXTRA_BASS_STRENGTH = "extra_bass_strength"
+            const val EXTRA_BOOST_MB = "extra_boost_mb"
+            const val EXTRA_SLEEP_MINUTES = "extra_sleep_minutes"
+            const val ACTION_STOP = "com.example.equalizer.STOP"
         }
     }
 }
