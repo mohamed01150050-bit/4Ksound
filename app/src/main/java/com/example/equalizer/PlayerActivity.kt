@@ -6,6 +6,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.BroadcastReceiver
 import android.content.ContentUris
 import android.content.Context
@@ -46,9 +49,12 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.MediaController
+import android.widget.RemoteViews
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.VideoView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -82,12 +88,15 @@ fun keepClearOfSystemBars(view: View) {
 
 private class Playlist(var name: String, val ids: MutableList<Long>)
 
+private class Video(val id: Long, val title: String, val folder: String, val duration: Int)
+
 /** One line in a list: a song, or a group (artist, album, folder). */
 private class Row(
     val title: String,
     val sub: String,
     val icon: String,
     val track: Track? = null,
+    val video: Long? = null,
     val onLong: (() -> Unit)? = null,
     val onClick: () -> Unit
 )
@@ -116,7 +125,9 @@ class PlayerActivity : AppCompatActivity() {
     private val tabButtons = mutableListOf<Button>()
 
     private var tracks: List<Track> = emptyList()
-    private var tab = 0        // 0 library, 1 playlists, 2 folders, 3 me
+    private var videos: List<Video> = emptyList()
+    private var videoView: VideoView? = null
+    private var tab = 0        // 0 library, 1 playlists, 2 folders, 3 video, 4 me
     private var chip = 0       // 0 songs, 1 artists, 2 albums
     private var group: String? = null
     private var query = ""
@@ -172,6 +183,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         askPermissions()
         loadTracks()
+        loadVideos()
     }
 
     // ---- screen
@@ -261,7 +273,7 @@ class PlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(col(look.surface))
         }
-        listOf("🎵\nالمكتبة", "📋\nالقوايم", "📁\nمجلدات", "👤\nلي").forEachIndexed { index, name ->
+        listOf("🎵\nالمكتبة", "📋\nالقوايم", "📁\nمجلدات", "🎬\nالفيديو", "👤\nلي").forEachIndexed { index, name ->
             val button = flat(name, 13f) {
                 tab = index
                 group = null
@@ -338,7 +350,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun render() {
-        titleText.text = group ?: listOf("المكتبة", "قوايم التشغيل", "مجلدات", "لي")[tab]
+        titleText.text = group ?: listOf("المكتبة", "قوايم التشغيل", "مجلدات", "الفيديو", "لي")[tab]
         backBtn.visibility = if (group != null && query.isEmpty()) View.VISIBLE else View.GONE
         tabButtons.forEachIndexed { index, button ->
             button.setTextColor(col(if (index == tab) look.accent else look.text))
@@ -365,7 +377,8 @@ class PlayerActivity : AppCompatActivity() {
             query.isNotEmpty() -> content.addView(list(songs {
                 it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true)
             }))
-            tab == 3 -> content.addView(mePage())
+            tab == 4 -> content.addView(mePage())
+            tab == 3 -> content.addView(videoPage())
             !hasAudioPermission() -> content.addView(message("محتاج إذن علشان أقرا أغاني موبايلك. دوس هنا.") { askPermissions() })
             tracks.isEmpty() -> content.addView(message("مفيش أغاني على الموبايل.") { loadTracks() })
             tab == 1 -> content.addView(list(if (group == null) playlistRows() else playlistSongs(group ?: "")))
@@ -392,7 +405,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun songRows(queue: List<Track>, playlist: Playlist? = null): List<Row> =
         queue.mapIndexed { index, track ->
             Row(
-                track.title, "${track.artist}  •  ${timeText(track.duration)}", "♪", track,
+                track.title, "${track.artist}  •  ${timeText(track.duration)}", "♪", track, null,
                 { songMenu(track, playlist) }
             ) { play(queue, index) }
         }
@@ -467,7 +480,7 @@ class PlayerActivity : AppCompatActivity() {
         )
         playlists().forEach { playlist ->
             rows.add(
-                Row(playlist.name, "${playlist.ids.size} أغنية  •  دوسة مطولة للحذف", "📋", null,
+                Row(playlist.name, "${playlist.ids.size} أغنية  •  دوسة مطولة للحذف", "📋", null, null,
                     { deletePlaylist(playlist.name) }) {
                     group = playlist.name
                     render()
@@ -590,24 +603,43 @@ class PlayerActivity : AppCompatActivity() {
         null
     }
 
-    private fun showArt(view: ImageView, track: Track) {
-        view.tag = track.id
-        val cached = artCache.get(track.id)
+    private fun showArt(view: ImageView, track: Track) = showImage(view, track.id) { loadArtBitmap(track) }
+
+    // Video pictures share the same store under negative numbers.
+    private fun showVideoPicture(view: ImageView, id: Long) = showImage(view, -id) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                contentResolver.loadThumbnail(
+                    ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id),
+                    Size(320, 240), null
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.Video.Thumbnails.getThumbnail(contentResolver, id, MediaStore.Video.Thumbnails.MINI_KIND, null)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun showImage(view: ImageView, key: Long, load: () -> Bitmap?) {
+        view.tag = key
+        val cached = artCache.get(key)
         if (cached != null) {
             view.setImageBitmap(cached)
             return
         }
         view.setImageResource(android.R.drawable.ic_media_play)
-        if (track.id in noArt) return
+        if (key in noArt) return
         artWorker.execute {
-            val bitmap = loadArtBitmap(track)
+            val bitmap = load()
             ui.post {
                 if (bitmap == null) {
-                    noArt.add(track.id)
+                    noArt.add(key)
                 } else {
-                    artCache.put(track.id, bitmap)
-                    // The line may show another song by now.
-                    if (view.tag == track.id) view.setImageBitmap(bitmap)
+                    artCache.put(key, bitmap)
+                    // The line may show another item by now.
+                    if (view.tag == key) view.setImageBitmap(bitmap)
                 }
             }
         }
@@ -645,9 +677,12 @@ class PlayerActivity : AppCompatActivity() {
                 val picture = left.getChildAt(1) as ImageView
                 symbol.text = row.icon
                 val track = row.track
-                symbol.visibility = if (track == null) View.VISIBLE else View.GONE
-                picture.visibility = if (track == null) View.GONE else View.VISIBLE
+                val video = row.video
+                val hasPicture = track != null || video != null
+                symbol.visibility = if (hasPicture) View.GONE else View.VISIBLE
+                picture.visibility = if (hasPicture) View.VISIBLE else View.GONE
                 if (track != null) showArt(picture, track)
+                if (video != null) showVideoPicture(picture, video)
                 val texts = line.getChildAt(1) as LinearLayout
                 (texts.getChildAt(0) as TextView).text = row.title
                 (texts.getChildAt(1) as TextView).text = row.sub
@@ -709,8 +744,12 @@ class PlayerActivity : AppCompatActivity() {
         "⏰  مؤقت النوم" to { openEq("timer") },
         "🎮  ألعابي" to { openEq("games") },
         "👕  المظاهر" to { openEq("looks") },
+        "🧩  أدوات الشاشة" to { showWidgets() },
         "🔀  خلط الكل" to { shuffleAll() },
-        "🔄  فحص الأغاني" to { loadTracks() },
+        "🔄  فحص الأغاني" to {
+            loadTracks()
+            loadVideos()
+        },
         "⏏  الخروج" to { exitApp() }
     )
 
@@ -732,9 +771,151 @@ class PlayerActivity : AppCompatActivity() {
         finishAffinity()
     }
 
+    // ---- video
+
+    private fun videoPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun hasVideoPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, videoPermission()) == PackageManager.PERMISSION_GRANTED
+
+    private fun videoPage(): View = when {
+        !hasVideoPermission() -> message("محتاج إذن علشان أقرا الفيديوهات. دوس هنا.") {
+            ActivityCompat.requestPermissions(this, arrayOf(videoPermission()), 8)
+        }
+        videos.isEmpty() -> message("مفيش فيديوهات. دوس هنا علشان أدور تاني.") { loadVideos() }
+        else -> list(videos.map { video ->
+            Row(video.title, "${video.folder}  •  ${timeText(video.duration)}", "🎬", video = video.id) { playVideo(video) }
+        })
+    }
+
+    private fun loadVideos() {
+        if (!hasVideoPermission()) return
+        Thread {
+            val found = readVideos()
+            ui.post {
+                videos = found
+                if (tab == 3) render()
+            }
+        }.start()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readVideos(): List<Video> {
+        val list = mutableListOf<Video>()
+        val columns = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.DATA,
+            MediaStore.Video.Media.DURATION
+        )
+        try {
+            contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, columns, null, null,
+                "${MediaStore.Video.Media.DATE_ADDED} DESC"
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val path = c.getString(2) ?: ""
+                    val folder = path.substringBeforeLast('/', "").substringAfterLast('/')
+                    list.add(Video(c.getLong(0), c.getString(1) ?: "فيديو", folder.ifEmpty { "الموبايل" }, c.getInt(3)))
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    private fun playVideo(video: Video) {
+        closeOverlay()
+        if (PlayerService.playing) command(PlayerService.ACTION_TOGGLE)
+        val page = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            keepScreenOn = true
+            setOnClickListener { }
+        }
+        val screen = VideoView(this)
+        val controls = MediaController(this)
+        controls.setAnchorView(screen)
+        screen.setMediaController(controls)
+        screen.setOnPreparedListener {
+            screen.start()
+            controls.show()
+        }
+        screen.setOnErrorListener { _, _, _ ->
+            closeOverlay()
+            showText("مش قادر أشغله", "صيغة الفيديو دي مش مدعومة على موبايلك.")
+            true
+        }
+        screen.setVideoURI(ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, video.id))
+        page.addView(
+            screen,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+        )
+        val close = flat("✕", 22f) { closeOverlay() }
+        close.setTextColor(Color.WHITE)
+        page.addView(close, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.END or Gravity.TOP))
+        videoView = screen
+        overlay = page
+        frame.addView(page)
+    }
+
+    private fun showText(title: String, text: String) {
+        darkDialog().setTitle(title).setMessage(text).setPositiveButton("تمام", null).show()
+    }
+
+    // ---- home screen widgets
+
+    private fun showWidgets() {
+        closeOverlay()
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col(look.bg))
+            setPadding(dp(14), dp(10), dp(14), dp(14))
+            setOnClickListener { }
+        }
+        page.addView(flat("⌄  رجوع", 16f) { closeOverlay() }, LinearLayout.LayoutParams(dp(130), dp(44)))
+        page.addView(label("🧩 أدوات الشاشة الرئيسية", 20f, look.text).apply { setPadding(0, dp(8), 0, dp(14)) })
+        listOf(
+            Triple("صغيرة", "اسم الأغنية وأزرار التحكم", SmallWidget::class.java),
+            Triple("كبيرة", "صورة الأغنية مع أزرار التحكم", BigWidget::class.java)
+        ).forEach { (name, about, widget) ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = card(look.surface, look.line)
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+            }
+            card.addView(
+                label("$name\n$about", 14f, look.text),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            val add = flat("أضف", 15f) { addWidget(widget) }
+            add.background = card(look.accent, look.accent)
+            add.setTextColor(col(look.onAccent))
+            card.addView(add, LinearLayout.LayoutParams(dp(80), dp(42)))
+            page.addView(card, boxParams())
+        }
+        overlay = page
+        frame.addView(page)
+    }
+
+    private fun addWidget(widget: Class<*>) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val manager = AppWidgetManager.getInstance(this)
+            if (manager.isRequestPinAppWidgetSupported) {
+                manager.requestPinAppWidget(ComponentName(this, widget), null, null)
+                return
+            }
+        }
+        showText("ضيفها بإيدك", "دوس مطولاً على الشاشة الرئيسية، واختار الأدوات (Widgets)، وبعدين AboGad Music.")
+    }
+
     // ---- side menu and now playing
 
     private fun closeOverlay() {
+        videoView?.stopPlayback()
+        videoView = null
         overlay?.let { frame.removeView(it) }
         overlay = null
         nowSeek = null
@@ -933,6 +1114,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        videoView?.pause()
         ui.removeCallbacks(tick)
         super.onPause()
     }
@@ -960,6 +1142,7 @@ class PlayerActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         loadTracks()
+        loadVideos()
     }
 
     private fun loadTracks() {
@@ -1085,214 +1268,4 @@ class PlayerService : Service() {
     }
 
     private fun open() {
-        val track = current() ?: return
-        player?.release()
-        prepared = false
-        playing = false
-        if (!requestFocus()) {
-            update()
-            return
-        }
-        try {
-            val next = MediaPlayer()
-            player = next
-            next.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            next.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-            next.setDataSource(this, ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, track.id))
-            next.setOnPreparedListener {
-                prepared = true
-                failures = 0
-                playing = true
-                it.start()
-                update()
-            }
-            next.setOnCompletionListener { songEnded() }
-            next.setOnErrorListener { _, _, _ ->
-                skipBroken()
-                true
-            }
-            next.prepareAsync()
-        } catch (_: Exception) {
-            skipBroken()
-        }
-        update()
-    }
-
-    private fun songEnded() {
-        when {
-            repeat == 2 -> open()
-            repeat == 0 && index >= queue.size - 1 -> {
-                seekTo(0)
-                pause()
-            }
-            else -> step(1)
-        }
-    }
-
-    // A file that cannot be played is skipped, but not forever.
-    private fun skipBroken() {
-        failures++
-        if (failures < 5) step(1) else pause()
-    }
-
-    fun resume() {
-        val current = player
-        if (current == null || !prepared) {
-            open()
-            return
-        }
-        if (!requestFocus()) return
-        current.start()
-        playing = true
-        update()
-    }
-
-    fun pause() {
-        if (prepared) player?.pause()
-        playing = false
-        update()
-    }
-
-    fun step(by: Int) {
-        if (queue.isEmpty()) return
-        index = (index + by + queue.size) % queue.size
-        open()
-    }
-
-    fun seekTo(ms: Int) {
-        if (prepared) player?.seekTo(ms)
-        update()
-    }
-
-    fun position(): Int = if (prepared) player?.currentPosition ?: 0 else 0
-
-    private fun update() {
-        val track = current() ?: return
-        session.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, track.artist)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, track.duration.toLong())
-                .build()
-        )
-        session.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(
-                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                        PlaybackState.ACTION_SEEK_TO
-                )
-                .setState(
-                    if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-                    position().toLong(),
-                    1f
-                )
-                .build()
-        )
-        getSystemService(NotificationManager::class.java).notify(2, notification())
-    }
-
-    private fun button(icon: Int, name: String, action: String, code: Int): Notification.Action {
-        val pending = PendingIntent.getService(
-            this, code,
-            Intent(this, PlayerService::class.java).setAction(action),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        @Suppress("DEPRECATION")
-        return Notification.Action.Builder(icon, name, pending).build()
-    }
-
-    private fun notification(): Notification {
-        val channel = "abogad_player_channel"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(channel, "AboGad Music", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, channel)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        val open = PendingIntent.getActivity(
-            this, 10,
-            Intent(this, PlayerActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        val track = current()
-        return builder
-            .setContentTitle(track?.title ?: "AboGad Music")
-            .setContentText(track?.artist ?: "")
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentIntent(open)
-            .setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(button(android.R.drawable.ic_media_previous, "السابق", ACTION_PREVIOUS, 11))
-            .addAction(
-                button(
-                    if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                    "تشغيل", ACTION_TOGGLE, 12
-                )
-            )
-            .addAction(button(android.R.drawable.ic_media_next, "التالي", ACTION_NEXT, 13))
-            .addAction(button(android.R.drawable.ic_menu_close_clear_cancel, "إغلاق", ACTION_CLOSE, 14))
-            .setStyle(
-                Notification.MediaStyle()
-                    .setMediaSession(session.sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)
-            )
-            .build()
-    }
-
-    override fun onDestroy() {
-        playing = false
-        instance = null
-        queue = emptyList()
-        player?.release()
-        player = null
-        session.release()
-        if (noisyRegistered) unregisterReceiver(noisy)
-        @Suppress("DEPRECATION")
-        audioManager().abandonAudioFocus(focus)
-        super.onDestroy()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    companion object {
-        const val ACTION_PLAY = "com.example.equalizer.player.PLAY"
-        const val ACTION_TOGGLE = "com.example.equalizer.player.TOGGLE"
-        const val ACTION_NEXT = "com.example.equalizer.player.NEXT"
-        const val ACTION_PREVIOUS = "com.example.equalizer.player.PREVIOUS"
-        const val ACTION_CLOSE = "com.example.equalizer.player.CLOSE"
-
-        var queue: List<Track> = emptyList()
-        var index = 0
-        var playing = false
-        var instance: PlayerService? = null
-        var original: List<Track> = emptyList()
-        var shuffle = false
-        var repeat = 1      // 0 off, 1 all, 2 one song
-
-        /** Mixes the songs after the playing one, or puts the old order back. */
-        fun setShuffled(on: Boolean) {
-            shuffle = on
-            val playingTrack = current() ?: return
-            queue = if (on) {
-                listOf(playingTrack) + original.filter { it.id != playingTrack.id }.shuffled()
-            } else {
-                original
-            }
-            index = maxOf(0, queue.indexOfFirst { it.id == playingTrack.id })
-        }
-
-        fun current(): Track? = queue.getOrNull(index)
-    }
-}
+        val track = current() ?: retu
