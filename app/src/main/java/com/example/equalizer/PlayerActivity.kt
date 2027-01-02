@@ -168,7 +168,17 @@ class PlayerActivity : AppCompatActivity() {
     private var miniDownY = 0f
     private var tab = 0        // 0 library, 1 playlists, 2 folders, 3 video, 4 me
     private var chip = 0       // 0 songs, 1 artists, 2 albums
-    private var group: String? = null
+    // Every tab remembers the folder or list left open in it.
+    private val groups = arrayOfNulls<String>(5)
+    private var group: String?
+        get() = groups[tab]
+        set(value) {
+            groups[tab] = value
+        }
+    private var videoChip = 0  // 0 all videos, 1 folders
+    // Where each list was scrolled to: first line and its offset.
+    private val places = HashMap<String, Pair<Int, Int>>()
+    private var listKey = ""
     private var query = ""
     private var searching = false
     private lateinit var searchRow: LinearLayout
@@ -207,6 +217,7 @@ class PlayerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         PlayerService.shuffle = prefs.getBoolean("shuffle", false)
         PlayerService.repeat = prefs.getInt("repeat", 1).coerceIn(0, 2)
+        restoreWhere()
         build()
         if (savedInstanceState == null) {
             showSplash()
@@ -298,8 +309,9 @@ class PlayerActivity : AppCompatActivity() {
         }
         listOf("🎵\nالمكتبة", "📋\nالقوايم", "📁\nمجلدات", "🎬\nالفيديو", "👤\nلي").forEachIndexed { index, name ->
             val button = flat(name, 13f) {
+                // A second tap on the open tab goes back to its first page.
+                if (index == tab) group = null
                 tab = index
-                group = null
                 render()
             }
             tabButtons.add(button)
@@ -536,14 +548,17 @@ class PlayerActivity : AppCompatActivity() {
             button.setTextColor(col(if (index == tab) look.accent else look.text))
         }
 
+        rememberPlace()
         chips.removeAllViews()
-        chips.visibility = if (tab == 0 && group == null && query.isEmpty()) View.VISIBLE else View.GONE
-        listOf("الأغاني", "الفنانين", "الألبومات").forEachIndexed { index, name ->
+        val videoTab = tab == 3
+        chips.visibility = if ((tab == 0 || videoTab) && group == null && query.isEmpty()) View.VISIBLE else View.GONE
+        val names = if (videoTab) listOf("كل الفيديوهات", "المجلدات") else listOf("الأغاني", "الفنانين", "الألبومات")
+        names.forEachIndexed { index, name ->
             val button = flat(name, 13f) {
-                chip = index
+                if (videoTab) videoChip = index else chip = index
                 render()
             }
-            if (index == chip) {
+            if (index == (if (videoTab) videoChip else chip)) {
                 button.background = card(look.accent, look.accent)
                 button.setTextColor(col(look.onAccent))
             } else {
@@ -554,7 +569,7 @@ class PlayerActivity : AppCompatActivity() {
 
         sortBtn.visibility = if (canSort()) View.VISIBLE else View.GONE
         content.removeAllViews()
-        val screenNow = "$tab/$chip/$group"
+        val screenNow = "$tab/${if (tab == 3) videoChip else chip}/$group"
         if (screenNow != shownScreen) {
             shownScreen = screenNow
             slideIn(content)
@@ -574,6 +589,32 @@ class PlayerActivity : AppCompatActivity() {
             chip == 2 -> content.addView(list(groups({ it.album }, "💿")))
             else -> content.addView(list(songs { true }))
         }
+        listKey = "$screenNow/$query"
+        places[listKey]?.let { (first, offset) ->
+            (content.getChildAt(0) as? ListView)?.setSelectionFromTop(first, offset)
+        }
+    }
+
+    private fun rememberPlace() {
+        val list = content.getChildAt(0) as? ListView ?: return
+        if (listKey.isNotEmpty()) places[listKey] = list.firstVisiblePosition to (list.getChildAt(0)?.top ?: 0)
+    }
+
+    // Kept for the next time the app is opened.
+    private fun saveWhere() {
+        val edit = prefs.edit().putInt("ui_tab", tab).putInt("ui_chip", chip).putInt("ui_vchip", videoChip)
+        for (i in groups.indices) {
+            val name = groups[i]
+            if (name == null) edit.remove("ui_group_$i") else edit.putString("ui_group_$i", name)
+        }
+        edit.apply()
+    }
+
+    private fun restoreWhere() {
+        tab = prefs.getInt("ui_tab", 0).coerceIn(0, 4)
+        chip = prefs.getInt("ui_chip", 0).coerceIn(0, 2)
+        videoChip = prefs.getInt("ui_vchip", 0).coerceIn(0, 1)
+        for (i in groups.indices) groups[i] = prefs.getString("ui_group_$i", null)
     }
 
     private fun toggleSearch() {
@@ -1122,7 +1163,8 @@ class PlayerActivity : AppCompatActivity() {
     )
 
     private fun openEq(screen: String) {
-        closeOverlay()
+        // The song page stays open underneath, so "back" returns to it.
+        if (nowSeek == null) closeOverlay()
         startActivity(Intent(this, MainActivity::class.java).putExtra("open", screen))
     }
 
@@ -1153,9 +1195,24 @@ class PlayerActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(videoPermission()), 8)
         }
         videos.isEmpty() -> message("مفيش فيديوهات. دوس هنا علشان أدور تاني.") { loadVideos() }
-        else -> list(videos.map { video ->
-            Row(video.title, "${video.folder}  •  ${timeText(video.duration)}", "🎬", video = video.id) { playVideo(video) }
-        })
+        videoChip == 1 && group == null -> list(
+            videos.groupBy { it.folder }.toList().sortedBy { it.first.lowercase() }.map { (name, inside) ->
+                Row(name, "${inside.size} فيديو", "📁") {
+                    group = name
+                    render()
+                }
+            }
+        )
+        else -> {
+            // A folder that no longer exists shows everything.
+            val inFolder = videos.filter { it.folder == group }
+            val shown = if (group == null || inFolder.isEmpty()) videos else inFolder
+            list(shown.map { video ->
+                Row(video.title, "${video.folder}  •  ${timeText(video.duration)}", "🎬", video = video.id) {
+                    playVideo(video, shown)
+                }
+            })
+        }
     }
 
     private fun loadVideos() {
@@ -1194,10 +1251,9 @@ class PlayerActivity : AppCompatActivity() {
         return list
     }
 
-    private fun playVideo(video: Video) {
+    private fun playVideo(video: Video, all: List<Video>) {
         closeOverlay()
         if (PlayerService.playing) command(PlayerService.ACTION_TOGGLE)
-        val all = videos
         val player = VideoScreen(this, all, maxOf(0, all.indexOfFirst { it.id == video.id })) {
             closeOverlay()
             paintSystemBars()
@@ -1538,7 +1594,14 @@ class PlayerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // The look may have been changed on the equalizer screen.
-        if (prefs.getInt("look", 0) != lookIndex || wallSignature(prefs) != wallShown) build()
+        if (prefs.getInt("look", 0) != lookIndex || wallSignature(prefs) != wallShown) {
+            val songPage = nowSeek != null
+            rememberPlace()
+            listKey = ""
+            closeOverlay()
+            build()
+            if (songPage) showNowPlaying()
+        }
         ui.removeCallbacks(tick)
         ui.post(tick)
         videoScreen?.comeBack()
@@ -1546,6 +1609,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onPause() {
         videoScreen?.pauseVideo()
+        saveWhere()
         ui.removeCallbacks(tick)
         super.onPause()
     }

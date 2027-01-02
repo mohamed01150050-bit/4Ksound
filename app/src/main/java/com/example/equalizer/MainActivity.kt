@@ -456,7 +456,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(soundBox, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        presetBtn = button("") { showEffects("الكل") }
+        presetBtn = button("") { showEffects(prefs.getString("fx_tab", "الكل") ?: "الكل") }
         presetBtn.textSize = 15f
         presetRow.addView(presetBtn, cellParams(1f, 8))
         favBtn = button("☆") { toggleFavorite() }
@@ -760,8 +760,12 @@ class MainActivity : AppCompatActivity() {
     private fun darkDialog() = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
 
     private var effectsPage: View? = null
+    private var effectsScroll: ScrollView? = null
+    private var fxPlace = 0
 
     private fun closeEffects() {
+        effectsScroll?.let { fxPlace = it.scrollY }
+        effectsScroll = null
         effectsPage?.let { frame.removeView(it) }
         effectsPage = null
     }
@@ -796,10 +800,9 @@ class MainActivity : AppCompatActivity() {
         }
         page.addView(tabScroll, rowParams(dp(42)))
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        page.addView(
-            ScrollView(this).apply { addView(grid) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
+        val scroll = ScrollView(this).apply { addView(grid) }
+        effectsScroll = scroll
+        page.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         page.addView(TextView(this).apply {
             text = "دوسة تشغّل المؤثر • دوسة مطولة تضيفه للمفضلة"
             textSize = 12f
@@ -813,6 +816,9 @@ class MainActivity : AppCompatActivity() {
             groups.forEach { name ->
                 val tab = button(name) {
                     chosen = name
+                    prefs.edit().putString("fx_tab", name).apply()
+                    fxPlace = 0
+                    scroll.scrollTo(0, 0)
                     fill()
                 }
                 tab.setPadding(dp(16), 0, dp(16), 0)
@@ -873,6 +879,8 @@ class MainActivity : AppCompatActivity() {
         fill()
         effectsPage = page
         frame.addView(page)
+        val place = fxPlace
+        scroll.post { scroll.scrollTo(0, place) }
         slideIn(page)
     }
 
@@ -911,6 +919,18 @@ class MainActivity : AppCompatActivity() {
         darkDialog().setTitle(title).setMessage(message).setPositiveButton("تمام", null).show()
     }
 
+    private fun openedFor(screen: String) = intent.getStringExtra("open") == screen
+
+    private fun leaveLooks() {
+        closeLooks()
+        if (openedFor("looks")) finish()
+    }
+
+    private fun leaveGames() {
+        closeGames()
+        if (openedFor("games")) finish()
+    }
+
     private fun closeLooks() {
         looksPage?.let { frame.removeView(it) }
         looksPage = null
@@ -939,7 +959,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 22f
             setTextColor(col(look.text))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(button("رجوع") { closeLooks() }, LinearLayout.LayoutParams(dp(90), dp(40)))
+        top.addView(button("رجوع") { leaveLooks() }, LinearLayout.LayoutParams(dp(90), dp(40)))
         page.addView(top, rowParams(dp(44)))
 
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1194,7 +1214,7 @@ class MainActivity : AppCompatActivity() {
                 ui.postDelayed({ syncTimer() }, 200L)
             }
         }
-        builder.show()
+        builder.show()?.setOnDismissListener { if (openedFor("timer")) finish() }
     }
 
     private fun loadGames(): MutableList<Game> {
@@ -1233,8 +1253,8 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() {
         when {
             effectsPage != null -> closeEffects()
-            looksPage != null -> closeLooks()
-            gamesPage != null -> closeGames()
+            looksPage != null -> leaveLooks()
+            gamesPage != null -> leaveGames()
             else -> super.onBackPressed()
         }
     }
@@ -1257,7 +1277,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 22f
             setTextColor(col(look.text))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(button("رجوع") { closeGames() }, LinearLayout.LayoutParams(dp(80), dp(40)))
+        header.addView(button("رجوع") { leaveGames() }, LinearLayout.LayoutParams(dp(80), dp(40)))
         page.addView(header, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
         page.addView(button("+ إضافة لعبة") { pickApp() }, rowParams(dp(48)))
 
