@@ -1268,4 +1268,293 @@ class PlayerService : Service() {
     }
 
     private fun open() {
-        val track = current() ?: retu
+        val track = current() ?: return
+        player?.release()
+        prepared = false
+        playing = false
+        if (!requestFocus()) {
+            update()
+            return
+        }
+        try {
+            val next = MediaPlayer()
+            player = next
+            next.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            next.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+            next.setDataSource(this, ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, track.id))
+            next.setOnPreparedListener {
+                prepared = true
+                failures = 0
+                playing = true
+                it.start()
+                update()
+            }
+            next.setOnCompletionListener { songEnded() }
+            next.setOnErrorListener { _, _, _ ->
+                skipBroken()
+                true
+            }
+            next.prepareAsync()
+        } catch (_: Exception) {
+            skipBroken()
+        }
+        update()
+    }
+
+    private fun songEnded() {
+        when {
+            repeat == 2 -> open()
+            repeat == 0 && index >= queue.size - 1 -> {
+                seekTo(0)
+                pause()
+            }
+            else -> step(1)
+        }
+    }
+
+    // A file that cannot be played is skipped, but not forever.
+    private fun skipBroken() {
+        failures++
+        if (failures < 5) step(1) else pause()
+    }
+
+    fun resume() {
+        val current = player
+        if (current == null || !prepared) {
+            open()
+            return
+        }
+        if (!requestFocus()) return
+        current.start()
+        playing = true
+        update()
+    }
+
+    fun pause() {
+        if (prepared) player?.pause()
+        playing = false
+        update()
+    }
+
+    fun step(by: Int) {
+        if (queue.isEmpty()) return
+        index = (index + by + queue.size) % queue.size
+        open()
+    }
+
+    fun seekTo(ms: Int) {
+        if (prepared) player?.seekTo(ms)
+        update()
+    }
+
+    fun position(): Int = if (prepared) player?.currentPosition ?: 0 else 0
+
+    private fun update() {
+        val track = current() ?: return
+        session.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, track.artist)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, track.duration.toLong())
+                .build()
+        )
+        session.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(
+                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                        PlaybackState.ACTION_SEEK_TO
+                )
+                .setState(
+                    if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                    position().toLong(),
+                    1f
+                )
+                .build()
+        )
+        getSystemService(NotificationManager::class.java).notify(2, notification())
+        refreshWidgets(this)
+    }
+
+    private fun button(icon: Int, name: String, action: String, code: Int): Notification.Action {
+        val pending = PendingIntent.getService(
+            this, code,
+            Intent(this, PlayerService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        @Suppress("DEPRECATION")
+        return Notification.Action.Builder(icon, name, pending).build()
+    }
+
+    private fun notification(): Notification {
+        val channel = "abogad_player_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(channel, "AboGad Music", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channel)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val open = PendingIntent.getActivity(
+            this, 10,
+            Intent(this, PlayerActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val track = current()
+        return builder
+            .setContentTitle(track?.title ?: "AboGad Music")
+            .setContentText(track?.artist ?: "")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(button(android.R.drawable.ic_media_previous, "السابق", ACTION_PREVIOUS, 11))
+            .addAction(
+                button(
+                    if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    "تشغيل", ACTION_TOGGLE, 12
+                )
+            )
+            .addAction(button(android.R.drawable.ic_media_next, "التالي", ACTION_NEXT, 13))
+            .addAction(button(android.R.drawable.ic_menu_close_clear_cancel, "إغلاق", ACTION_CLOSE, 14))
+            .setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+            .build()
+    }
+
+    override fun onDestroy() {
+        playing = false
+        instance = null
+        queue = emptyList()
+        player?.release()
+        player = null
+        session.release()
+        if (noisyRegistered) unregisterReceiver(noisy)
+        @Suppress("DEPRECATION")
+        audioManager().abandonAudioFocus(focus)
+        refreshWidgets(this)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_PLAY = "com.example.equalizer.player.PLAY"
+        const val ACTION_TOGGLE = "com.example.equalizer.player.TOGGLE"
+        const val ACTION_NEXT = "com.example.equalizer.player.NEXT"
+        const val ACTION_PREVIOUS = "com.example.equalizer.player.PREVIOUS"
+        const val ACTION_CLOSE = "com.example.equalizer.player.CLOSE"
+
+        var queue: List<Track> = emptyList()
+        var index = 0
+        var playing = false
+        var instance: PlayerService? = null
+        var original: List<Track> = emptyList()
+        var shuffle = false
+        var repeat = 1      // 0 off, 1 all, 2 one song
+
+        /** Mixes the songs after the playing one, or puts the old order back. */
+        fun setShuffled(on: Boolean) {
+            shuffle = on
+            val playingTrack = current() ?: return
+            queue = if (on) {
+                listOf(playingTrack) + original.filter { it.id != playingTrack.id }.shuffled()
+            } else {
+                original
+            }
+            index = maxOf(0, queue.indexOfFirst { it.id == playingTrack.id })
+        }
+
+        fun current(): Track? = queue.getOrNull(index)
+    }
+}
+
+/** Home screen widgets. Their layouts are written by the build workflow. */
+open class MusicWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        refreshWidgets(context)
+    }
+}
+
+class SmallWidget : MusicWidget()
+
+class BigWidget : MusicWidget()
+
+private fun widgetTap(context: Context, action: String, code: Int): PendingIntent {
+    // With nothing playing, a tap opens the app to choose a song.
+    if (PlayerService.current() == null) {
+        return PendingIntent.getActivity(
+            context, code, Intent(context, PlayerActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+    val intent = Intent(context, PlayerService::class.java).setAction(action)
+    return if (Build.VERSION.SDK_INT >= 26) {
+        PendingIntent.getForegroundService(context, code, intent, PendingIntent.FLAG_IMMUTABLE)
+    } else {
+        PendingIntent.getService(context, code, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
+}
+
+fun refreshWidgets(context: Context) {
+    try {
+        val manager = AppWidgetManager.getInstance(context)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val look = LOOKS[prefs.getInt("look", 0).coerceIn(0, LOOKS.size - 1)]
+        val track = PlayerService.current()
+        val kinds = listOf(SmallWidget::class.java to R.layout.widget_small, BigWidget::class.java to R.layout.widget_big)
+        for ((kind, layout) in kinds) {
+            val ids = manager.getAppWidgetIds(ComponentName(context, kind))
+            if (ids.isEmpty()) continue
+            val views = RemoteViews(context.packageName, layout)
+            views.setInt(R.id.w_root, "setBackgroundColor", Color.parseColor(look.surface))
+            views.setTextViewText(R.id.w_title, track?.title ?: "AboGad Music")
+            views.setTextViewText(R.id.w_artist, track?.artist ?: "اختار أغنية")
+            views.setTextViewText(R.id.w_play, if (PlayerService.playing) "⏸" else "▶")
+            views.setTextColor(R.id.w_title, Color.parseColor(look.text))
+            views.setTextColor(R.id.w_artist, Color.parseColor(look.accent))
+            for (id in intArrayOf(R.id.w_prev, R.id.w_play, R.id.w_next)) {
+                views.setTextColor(id, Color.parseColor(look.accent))
+            }
+            views.setOnClickPendingIntent(R.id.w_prev, widgetTap(context, PlayerService.ACTION_PREVIOUS, 21))
+            views.setOnClickPendingIntent(R.id.w_play, widgetTap(context, PlayerService.ACTION_TOGGLE, 22))
+            views.setOnClickPendingIntent(R.id.w_next, widgetTap(context, PlayerService.ACTION_NEXT, 23))
+            val open = PendingIntent.getActivity(
+                context, 24, Intent(context, PlayerActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.w_title, open)
+            if (layout == R.layout.widget_big) {
+                views.setTextColor(R.id.w_eq, Color.parseColor(look.text))
+                views.setOnClickPendingIntent(R.id.w_eq, open)
+                val picture = if (track != null && Build.VERSION.SDK_INT >= 29) {
+                    try {
+                        context.contentResolver.loadThumbnail(
+                            ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, track.id),
+                            Size(200, 200), null
+                        )
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                if (picture != null) views.setImageViewBitmap(R.id.w_art, picture)
+                else views.setImageViewResource(R.id.w_art, android.R.drawable.ic_media_play)
+            }
+            manager.updateAppWidget(ids, views)
+        }
+    } catch (_: Exception) {
+    }
+}
