@@ -160,6 +160,12 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var sortBtn: Button
     private var wallShown = ""
     private val moving = mutableListOf<ObjectAnimator>()
+    private val miniMoving = mutableListOf<ObjectAnimator>()
+    private lateinit var miniExtra: LinearLayout
+    private lateinit var miniSeek: SeekBar
+    private lateinit var miniTime: TextView
+    private var miniOpen = false
+    private var miniDownY = 0f
     private var tab = 0        // 0 library, 1 playlists, 2 folders, 3 video, 4 me
     private var chip = 0       // 0 songs, 1 artists, 2 albums
     private var group: String? = null
@@ -283,25 +289,7 @@ class PlayerActivity : AppCompatActivity() {
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        miniBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(col(look.surface))
-            setPadding(dp(12), dp(6), dp(8), dp(6))
-            visibility = View.GONE
-            setOnClickListener { showNowPlaying() }
-        }
-        miniArt = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-        miniBar.addView(miniArt, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(10) })
-        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        miniTitle = oneLine(label("", 15f, look.text))
-        miniArtist = oneLine(label("", 12f, look.accent))
-        texts.addView(miniTitle)
-        texts.addView(miniArtist)
-        miniBar.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        miniPlay = flat("▶", 22f) { command(PlayerService.ACTION_TOGGLE) }
-        miniBar.addView(miniPlay, LinearLayout.LayoutParams(dp(52), dp(48)))
-        miniBar.addView(flat("⏭", 20f) { command(PlayerService.ACTION_NEXT) }, LinearLayout.LayoutParams(dp(52), dp(48)))
+        buildMiniBar()
         root.addView(miniBar)
 
         val tabs = LinearLayout(this).apply {
@@ -341,6 +329,139 @@ class PlayerActivity : AppCompatActivity() {
         shownTrack = -1L
         paintSystemBars()
         render()
+    }
+
+    // The small player: swipe it up for more, down to shrink it again.
+    private fun buildMiniBar() {
+        miniMoving.forEach { it.cancel() }
+        miniMoving.clear()
+        miniBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(col(look.surface))
+                val r = dp(22).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(dp(1), col(look.line))
+            }
+            setPadding(dp(12), dp(4), dp(8), dp(6))
+            clipChildren = false
+            visibility = View.GONE
+        }
+        val handle = View(this).apply { background = card(look.line, look.line) }
+        miniBar.addView(handle, LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(2)
+        })
+
+        val line = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+        }
+        miniArt = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = circle(col(look.bg), col(look.accent), 2)
+            clipToOutline = true
+        }
+        line.addView(miniArt, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(10) })
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        miniTitle = oneLine(label("", 15f, look.text))
+        miniArtist = oneLine(label("", 12f, look.accent))
+        texts.addView(miniTitle)
+        texts.addView(miniArtist)
+        line.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val middle = FrameLayout(this).apply { clipChildren = false }
+        val ring = View(this).apply {
+            background = circle(Color.TRANSPARENT, col(look.accent), 2)
+            alpha = 0f
+        }
+        middle.addView(ring, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER))
+        miniPlay = flat("▶", 18f) { command(PlayerService.ACTION_TOGGLE) }
+        miniPlay.background = circle(col(look.accent), col(look.accent), 1)
+        miniPlay.setTextColor(col(look.onAccent))
+        middle.addView(miniPlay, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER))
+        line.addView(middle, LinearLayout.LayoutParams(dp(64), dp(60)))
+        val next = flat("⏭", 16f) { command(PlayerService.ACTION_NEXT) }
+        next.background = circle(col(look.bg), col(look.line), 1)
+        line.addView(next, LinearLayout.LayoutParams(dp(42), dp(42)))
+        miniBar.addView(line)
+
+        endless(miniArt, "rotation", 0f, 360f, 9_000L, miniMoving)
+        endless(ring, "scaleX", 1f, 1.35f, 1500L, miniMoving)
+        endless(ring, "scaleY", 1f, 1.35f, 1500L, miniMoving)
+        endless(ring, "alpha", 0.8f, 0f, 1500L, miniMoving)
+
+        miniExtra = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            visibility = if (miniOpen) View.VISIBLE else View.GONE
+        }
+        miniSeek = SeekBar(this).apply {
+            setPadding(dp(14), dp(14), dp(14), dp(8))
+            progressTintList = ColorStateList.valueOf(col(look.accent))
+            thumbTintList = ColorStateList.valueOf(col(look.accent))
+            progressBackgroundTintList = ColorStateList.valueOf(col(look.text))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {}
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                    dragging = true
+                }
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    dragging = false
+                    PlayerService.instance?.seekTo(seekBar?.progress ?: 0)
+                }
+            })
+        }
+        miniExtra.addView(miniSeek, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        miniTime = label("", 12f, look.text).apply { gravity = Gravity.CENTER }
+        miniExtra.addView(miniTime)
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun add(text: String, onClick: () -> Unit) {
+            val button = flat(text, 14f, onClick)
+            button.background = card(look.bg, look.line)
+            buttons.addView(button, LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(2)) })
+        }
+        add("⏮") { command(PlayerService.ACTION_PREVIOUS) }
+        add("⏪ 10") { skip(-10_000) }
+        add("10 ⏩") { skip(10_000) }
+        add("⏭") { command(PlayerService.ACTION_NEXT) }
+        miniExtra.addView(buttons)
+        miniBar.addView(miniExtra)
+
+        miniBar.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> miniDownY = event.rawY
+                MotionEvent.ACTION_UP -> {
+                    val moved = event.rawY - miniDownY
+                    when {
+                        moved < -dp(18) -> if (miniOpen) showNowPlaying() else openMini(true)
+                        moved > dp(18) -> openMini(false)
+                        else -> showNowPlaying()
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    private fun openMini(open: Boolean) {
+        if (open == miniOpen) return
+        miniOpen = open
+        miniExtra.visibility = if (open) View.VISIBLE else View.GONE
+        miniBar.translationY = dp(if (open) 60 else -20).toFloat()
+        miniBar.animate().translationY(0f).setDuration(260L).start()
+        syncPlayer()
+    }
+
+    private fun skip(by: Int) {
+        val service = PlayerService.instance ?: return
+        val length = PlayerService.current()?.duration ?: return
+        service.seekTo((service.position() + by).coerceIn(0, length))
+        syncPlayer()
     }
 
     private fun label(text: String, size: Float, color: String) = TextView(this).apply {
@@ -1204,14 +1325,17 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     // Turns for ever; it is paused and resumed with the music.
-    private fun endless(view: View, property: String, from: Float, to: Float, time: Long) {
+    private fun endless(
+        view: View, property: String, from: Float, to: Float, time: Long,
+        list: MutableList<ObjectAnimator> = moving
+    ) {
         val animator = ObjectAnimator.ofFloat(view, property, from, to)
         animator.duration = time
         animator.repeatCount = ValueAnimator.INFINITE
         animator.interpolator = LinearInterpolator()
         animator.start()
         animator.pause()
-        moving.add(animator)
+        list.add(animator)
     }
 
     private fun circle(fill: Int, stroke: Int, width: Int) = GradientDrawable().apply {
@@ -1375,7 +1499,7 @@ class PlayerActivity : AppCompatActivity() {
         val track = PlayerService.current()
         miniBar.visibility = if (track == null) View.GONE else View.VISIBLE
         if (track == null) return
-        val icon = if (PlayerService.playing) "⏸" else "▶"
+        val icon = if (PlayerService.playing) "⏸\uFE0E" else "▶\uFE0E"
         miniTitle.text = track.title
         miniArtist.text = track.artist
         miniPlay.text = icon
@@ -1387,10 +1511,7 @@ class PlayerActivity : AppCompatActivity() {
             val isFavorite = track.id.toString() in favoriteIds()
             nowFav?.text = if (isFavorite) "❤" else "♡"
         }
-        nowTitle?.text = track.title
-        nowArtist?.text = track.artist
-        nowPlay?.text = icon
-        for (animator in moving) {
+        for (animator in moving + miniMoving) {
             if (PlayerService.playing && animator.isPaused) animator.resume()
             else if (!PlayerService.playing && !animator.isPaused) {
                 animator.pause()
@@ -1398,6 +1519,15 @@ class PlayerActivity : AppCompatActivity() {
                 if (animator.propertyName == "alpha") (animator.target as? View)?.alpha = 0f
             }
         }
+        if (miniOpen) {
+            val at = PlayerService.instance?.position() ?: 0
+            miniSeek.max = maxOf(1, track.duration)
+            if (!dragging) miniSeek.progress = at
+            miniTime.text = "\u200E${timeText(at)} / ${timeText(track.duration)}"
+        }
+        nowTitle?.text = track.title
+        nowArtist?.text = track.artist
+        nowPlay?.text = icon
         val seek = nowSeek ?: return
         val position = PlayerService.instance?.position() ?: 0
         seek.max = maxOf(1, track.duration)
