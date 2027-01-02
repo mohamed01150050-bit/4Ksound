@@ -142,37 +142,59 @@ val LOOKS = listOf(
     Look("أبيض", "#F4F5F7", "#FFFFFF", "#D4D7DD", "#2563EB", "#1D4ED8", "#111827", "#FFFFFF",
         corners(18), 1, false, THUMB_RING, 6f, true),
     Look("جيمنج نيون", "#05010F", "#0D0620", "#00F0FF", "#39FF14", "#00F0FF", "#FFFFFF", "#04120A",
-        corners(0, 14), 2, true, THUMB_SQUARE, 3f)
+        corners(0, 14), 2, true, THUMB_SQUARE, 3f),
+    Look("أسود ملكي", "#000000", "#101010", "#3A2F14", "#D4AF37", "#A67C00", "#FFF8E1", "#1A1200",
+        corners(22), 1, false, THUMB_RING, 7f),
+    Look("فيروزي", "#03191A", "#0A2A2C", "#14525A", "#2DD4BF", "#0D9488", "#ECFEFF", "#042F2E",
+        corners(24), 1, false, THUMB_CIRCLE, 8f),
+    Look("غروب", "#1A0B14", "#2B1220", "#6B2A3F", "#FB7185", "#F59E0B", "#FFF1F2", "#2A0A10",
+        corners(30, 10), 1, false, THUMB_CIRCLE, 9f),
+    Look("ليلي بنفسجي", "#0B0720", "#161034", "#36286B", "#A78BFA", "#7C3AED", "#F5F3FF", "#160A33",
+        corners(16), 1, false, THUMB_DIAMOND, 5f),
+    Look("أخضر عسكري", "#11140C", "#1C2114", "#47522F", "#A3B545", "#6B7A2A", "#F2F4E6", "#161A08",
+        corners(4), 2, false, THUMB_BAR, 7f),
+    Look("قهوة", "#17100B", "#251A12", "#5A4030", "#D6A574", "#A9744F", "#FBF1E7", "#231308",
+        corners(20), 1, false, THUMB_CIRCLE, 7f),
+    Look("أحمر ناري", "#0F0202", "#1F0606", "#7F1D1D", "#FF3B30", "#FF9500", "#FFF5F5", "#220000",
+        corners(0, 18), 2, true, THUMB_SQUARE, 5f),
+    Look("ثلجي", "#EEF6FB", "#FFFFFF", "#C5DCEB", "#0284C7", "#0369A1", "#0C2233", "#FFFFFF",
+        corners(26), 1, false, THUMB_RING, 6f, true),
+    Look("كحلي وذهبي", "#0A1230", "#121D45", "#2D3D78", "#FACC15", "#CA8A04", "#FEFCE8", "#1F1600",
+        corners(14), 1, false, THUMB_BAR, 6f),
+    Look("سايبر بينك", "#12001A", "#210030", "#FF2BD6", "#FF2BD6", "#00E5FF", "#FFFFFF", "#21001A",
+        corners(14, 0), 2, true, THUMB_DIAMOND, 4f)
 )
 
-private val CATEGORIES = listOf("ألعاب", "بيس", "أغاني", "فيديو وكلام", "عام")
+private val CATEGORIES = listOf("ألعاب", "بيس", "أغاني عربي", "موسيقى", "أفلام وفيديو", "قرآن وكلام", "سماعات", "عام")
 
 private fun categoryOf(name: String): String = when {
-    name.startsWith("ببجي") -> "ألعاب"
-    name == "بيس قوي" || name == "دق العربية" -> "بيس"
-    name in listOf("شعبي", "مهرجانات", "طرب", "خليجي") -> "أغاني"
-    name in listOf("أفلام سينما", "مسلسلات - كلام واضح", "قرآن") -> "فيديو وكلام"
+    name.startsWith("ببجي") || name in listOf("فري فاير", "كول أوف ديوتي", "فورتنايت",
+        "بيس - ملعب الكورة", "سباق عربيات", "تعليق المباريات") -> "ألعاب"
+    name in listOf("بيس قوي", "بيس عميق", "بيس جامد جداً", "دق العربية") -> "بيس"
+    name in listOf("مهرجانات", "شعبي", "راي", "طرب", "أغاني عربي", "خليجي") -> "أغاني عربي"
+    name in listOf("صوت المغني", "روك", "ميتال", "بوب", "راب وتراب", "حفلات ودي جي", "ريمكس",
+        "جاز", "كلاسيك", "هادي - عزف", "روقان") -> "موسيقى"
+    name in listOf("أفلام سينما", "أفلام أكشن", "أفلام رعب", "مسلسلات - كلام واضح", "يوتيوب") -> "أفلام وفيديو"
+    name in listOf("قرآن", "أناشيد", "بودكاست وراديو", "مكالمات - صوت واضح") -> "قرآن وكلام"
+    name.startsWith("سماعة") -> "سماعات"
     else -> "عام"
 }
 
-private fun iconOf(name: String): String = when (name) {
-    "ببجي - خطوات الأقدام" -> "👣"
-    "ببجي - احترافي" -> "🏆"
-    "ببجي - ضرب النار والاتجاه" -> "🎯"
-    "بيس قوي" -> "🔊"
-    "دق العربية" -> "🚗"
-    "شعبي" -> "🥁"
-    "مهرجانات" -> "🎉"
-    "طرب" -> "🎻"
-    "خليجي" -> "🎶"
-    "أفلام سينما" -> "🎬"
-    "مسلسلات - كلام واضح" -> "🗣"
-    "قرآن" -> "📖"
-    "مسطح" -> "➖"
-    "سماعة بلوتوث" -> "🎧"
-    "وقت النوم" -> "🌙"
-    else -> "🎚"
-}
+private val ICONS = mapOf(
+    "مسطح" to "➖", "ببجي - خطوات الأقدام" to "👣", "ببجي - احترافي" to "🏆",
+    "ببجي - ضرب النار والاتجاه" to "🎯", "فري فاير" to "🔥", "كول أوف ديوتي" to "🪖", "فورتنايت" to "🏹",
+    "بيس - ملعب الكورة" to "⚽", "سباق عربيات" to "🏎", "تعليق المباريات" to "🎙",
+    "بيس قوي" to "🔊", "بيس عميق" to "🌊", "بيس جامد جداً" to "💥", "دق العربية" to "🚗",
+    "مهرجانات" to "🎉", "شعبي" to "🥁", "راي" to "🪘", "طرب" to "🎻", "أغاني عربي" to "🎵", "خليجي" to "🎶",
+    "قرآن" to "📖", "أناشيد" to "🕌", "أفلام سينما" to "🎬", "أفلام أكشن" to "💣", "أفلام رعب" to "👻",
+    "مسلسلات - كلام واضح" to "🗣", "يوتيوب" to "📺", "بودكاست وراديو" to "📻", "مكالمات - صوت واضح" to "📞",
+    "صوت المغني" to "🎤", "روك" to "🎸", "ميتال" to "🤘", "بوب" to "⭐", "راب وتراب" to "🧢",
+    "حفلات ودي جي" to "🪩", "ريمكس" to "🎛", "جاز" to "🎷", "كلاسيك" to "🎼", "هادي - عزف" to "🎹",
+    "روقان" to "☕", "وقت النوم" to "🌙", "بالليل" to "🌃", "صوت حاد ونقي" to "✨",
+    "سماعة صغيرة" to "🔈", "سماعة الموبايل" to "📱", "سماعة بلوتوث" to "🎧"
+)
+
+private fun iconOf(name: String): String = ICONS[name] ?: "🎚"
 
 /** All ten sliders are drawn by this one light view. */
 class EqSlidersView(context: Context, private val look: Look) : View(context) {
@@ -256,16 +278,38 @@ class EqSlidersView(context: Context, private val look: Look) : View(context) {
             canvas.drawText(labels[i], x, height - 8f * density, textPaint)
         }
     }
+    var locked = false
+    private var startValue = 0f
+    private var grabOffset = 0f
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                activeBand = (event.x / (width / BAND_COUNT.toFloat())).toInt().coerceIn(0, BAND_COUNT - 1)
+                activeBand = -1
+                // A swipe from the side of the screen is the "back" gesture.
+                val edge = 20f * density
+                if (locked || event.rawX < edge || event.rawX > resources.displayMetrics.widthPixels - edge) return false
+                val band = (event.x / (width / BAND_COUNT.toFloat())).toInt().coerceIn(0, BAND_COUNT - 1)
+                // Only the knob itself can be picked up.
+                if (kotlin.math.abs(event.y - yFor(values[band])) > 28f * density) return false
+                activeBand = band
+                startValue = values[band]
+                grabOffset = event.y - yFor(values[band])
                 parent?.requestDisallowInterceptTouchEvent(true)
-                updateFromTouch(event.y)
             }
-            MotionEvent.ACTION_MOVE -> updateFromTouch(event.y)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (activeBand >= 0) onDragFinished?.invoke()
+            MotionEvent.ACTION_MOVE -> updateFromTouch(event.y - grabOffset)
+            MotionEvent.ACTION_UP -> {
+                if (activeBand >= 0 && values[activeBand] != startValue) onDragFinished?.invoke()
+                activeBand = -1
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                // The phone took the finger away: put the slider back.
+                if (activeBand >= 0 && values[activeBand] != startValue) {
+                    values[activeBand] = startValue
+                    invalidate()
+                    onBandsChanged?.invoke()
+                    onDragFinished?.invoke()
+                }
                 activeBand = -1
             }
         }
@@ -292,6 +336,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var presetBtn: Button
     private lateinit var favBtn: Button
     private lateinit var deleteBtn: Button
+    private lateinit var saveBtn: Button
+    private lateinit var resetBtn: Button
+    private lateinit var lockBtn: Button
+    private var looksPage: View? = null
     private lateinit var sliders: EqSlidersView
     private lateinit var timerRow: LinearLayout
     private lateinit var timerText: TextView
@@ -346,7 +394,8 @@ class MainActivity : AppCompatActivity() {
         }
         header.addView(TextView(this).apply {
             text = "AboGad EQ"
-            textSize = 22f
+            textSize = 18f
+            maxLines = 1
             setTextColor(col(look.text))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         statusText = TextView(this).apply {
@@ -354,6 +403,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), 0, dp(8), 0)
         }
         header.addView(statusText)
+        lockBtn = button("") {
+            prefs.edit().putBoolean("ui_lock", !uiLocked()).apply()
+            applyLock()
+        }
+        lockBtn.textSize = 17f
+        header.addView(lockBtn, LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginEnd = dp(6) })
+        val backBtn = button("رجوع") { finish() }
+        header.addView(backBtn, LinearLayout.LayoutParams(dp(62), dp(40)).apply { marginEnd = dp(6) })
         val menuBtn = button("⋮") { showMenu() }
         menuBtn.textSize = 20f
         header.addView(menuBtn, LinearLayout.LayoutParams(dp(44), dp(40)))
@@ -408,8 +465,10 @@ class MainActivity : AppCompatActivity() {
         root.addView(presetRow, rowParams(dp(46)))
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(button("حفظ") { showSaveDialog() }, cellParams(1f, 8))
-        actions.addView(button("تصفير") { selectPreset(flat()) }, cellParams(1f, 0))
+        saveBtn = button("حفظ") { showSaveDialog() }
+        actions.addView(saveBtn, cellParams(1f, 8))
+        resetBtn = button("تصفير") { selectPreset(flat()) }
+        actions.addView(resetBtn, cellParams(1f, 0))
         deleteBtn = button("حذف") { confirmDelete() }
         actions.addView(deleteBtn, cellParams(1f, 0).apply { marginStart = dp(8) })
         root.addView(actions, rowParams(dp(40)))
@@ -437,6 +496,12 @@ class MainActivity : AppCompatActivity() {
         setContentView(frame)
         paintSystemBars()
         syncPresetButton()
+        applyLock()
+        if (prefs.getBoolean("reopen_looks", false)) {
+            val tab = prefs.getInt("looks_tab", 0)
+            prefs.edit().remove("reopen_looks").apply()
+            showLooks(tab)
+        }
         if (savedInstanceState == null) {
             when (intent.getStringExtra("open")) {
                 "timer" -> showSleepTimer()
@@ -480,6 +545,19 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus) syncPower()
     }
 
+    private fun uiLocked() = prefs.getBoolean("ui_lock", false)
+
+    // A locked screen ignores the sliders and the buttons that change the sound.
+    private fun applyLock() {
+        val locked = uiLocked()
+        lockBtn.text = if (locked) "🔒" else "🔓"
+        sliders.locked = locked
+        for (view in listOf(sliders, presetBtn, favBtn, saveBtn, resetBtn, deleteBtn)) {
+            view.alpha = if (locked) 0.45f else 1f
+        }
+        for (view in listOf(presetBtn, favBtn, saveBtn, resetBtn, deleteBtn)) view.isEnabled = !locked
+    }
+
     private fun addSlider(
         box: LinearLayout,
         label: String,
@@ -513,6 +591,19 @@ class MainActivity : AppCompatActivity() {
                     sendIfRunning()
                 }
             })
+        }
+        var blocked = false
+        bar.setOnTouchListener { v, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                val usable = v.width - v.paddingLeft - v.paddingRight
+                var fraction = bar.progress / 100f
+                if (v.layoutDirection == View.LAYOUT_DIRECTION_RTL) fraction = 1f - fraction
+                val thumb = v.paddingLeft + fraction * usable
+                val edge = dp(20)
+                blocked = uiLocked() || kotlin.math.abs(event.x - thumb) > dp(28) ||
+                    event.rawX < edge || event.rawX > resources.displayMetrics.widthPixels - edge
+            }
+            blocked
         }
         box.addView(text)
         box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(30)))
@@ -820,17 +911,195 @@ class MainActivity : AppCompatActivity() {
         darkDialog().setTitle(title).setMessage(message).setPositiveButton("تمام", null).show()
     }
 
-    private fun showLooks() {
-        val names = LOOKS.map { it.name }.toTypedArray()
-        darkDialog()
-            .setTitle("اختار الشكل")
-            .setSingleChoiceItems(names, LOOKS.indexOf(look)) { dialog, which ->
-                prefs.edit().putInt("look", which).apply()
-                dialog.dismiss()
-                recreate()
+    private fun closeLooks() {
+        looksPage?.let { frame.removeView(it) }
+        looksPage = null
+    }
+
+    // The screen is rebuilt to wear the new choice, then this page opens again.
+    private fun applyAndReopen(tab: Int) {
+        prefs.edit().putBoolean("reopen_looks", true).putInt("looks_tab", tab).apply()
+        recreate()
+    }
+
+    private fun showLooks(tab: Int = 0) {
+        closeLooks()
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col(look.bg))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener { }
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(TextView(this).apply {
+            text = "المظاهر"
+            textSize = 22f
+            setTextColor(col(look.text))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(button("رجوع") { closeLooks() }, LinearLayout.LayoutParams(dp(90), dp(40)))
+        page.addView(top, rowParams(dp(44)))
+
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("🎨 الأشكال", "🖼 الخلفيات").forEachIndexed { index, name ->
+            val choice = button(name) { showLooks(index) }
+            if (index == tab) {
+                choice.background = shape(col(look.accent), col(look.accent))
+                choice.setTextColor(col(look.onAccent))
             }
-            .setNegativeButton("إلغاء", null)
-            .show()
+            tabs.addView(choice, cellParams(1f, 6))
+        }
+        page.addView(tabs, rowParams(dp(42)))
+
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(
+            ScrollView(this).apply { addView(grid) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        if (tab == 0) fillLooks(grid) else fillWallpapers(grid)
+        looksPage = page
+        frame.addView(page)
+        slideIn(page)
+    }
+
+    private fun addPairs(grid: LinearLayout, cards: List<View>, height: Int) {
+        fun cell() = LinearLayout.LayoutParams(0, dp(height), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+        cards.chunked(2).forEach { pair ->
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            pair.forEach { line.addView(it, cell()) }
+            if (pair.size == 1) line.addView(View(this), cell())
+            grid.addView(line)
+        }
+    }
+
+    // Each card wears its own colours, so it can be seen before choosing.
+    private fun fillLooks(grid: LinearLayout) {
+        val chosen = prefs.getInt("look", 0)
+        val cards = LOOKS.mapIndexed { index, style ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    setColor(col(style.bg))
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(if (index == chosen) 4 else 1), col(if (index == chosen) style.accent else style.line))
+                }
+                setOnClickListener {
+                    prefs.edit().putInt("look", index).apply()
+                    applyAndReopen(0)
+                }
+            }
+            pressEffect(card)
+            val dots = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            listOf(style.accent, style.accent2, style.surface).forEach { color ->
+                val dot = View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(col(color))
+                        setStroke(dp(1), col(style.line))
+                    }
+                }
+                dots.addView(dot, LinearLayout.LayoutParams(dp(22), dp(22)).apply { setMargins(dp(4), 0, dp(4), 0) })
+            }
+            card.addView(dots)
+            card.addView(TextView(this).apply {
+                text = if (index == chosen) "✓ ${style.name}" else style.name
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, 0)
+                setTextColor(col(style.text))
+            })
+            card
+        }
+        addPairs(grid, cards, 100)
+    }
+
+    private fun fillWallpapers(grid: LinearLayout) {
+        val chosen = wallKind(prefs)
+        grid.addView(TextView(this).apply {
+            text = "الخلفية بتظهر في شاشة الأغاني الرئيسية"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(col(look.text))
+        })
+        val dims = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        DIM_NAMES.forEachIndexed { index, name ->
+            val choice = button("تعتيم $name") {
+                prefs.edit().putInt("wall_dim", index).apply()
+                showLooks(1)
+            }
+            if (index == prefs.getInt("wall_dim", 1)) choice.background = shape(col(look.surface), col(look.accent))
+            dims.addView(choice, cellParams(1f, 6))
+        }
+        grid.addView(dims, rowParams(dp(40)))
+
+        fun card(kind: Int, name: String, preview: View?, onClick: () -> Unit): View {
+            val box = FrameLayout(this)
+            if (preview != null) box.addView(preview)
+            val title = TextView(this).apply {
+                text = if (kind == chosen) "✓ $name" else name
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#55000000"))
+            }
+            box.addView(title)
+            // The sheet on top takes the tap, whatever is drawn under it.
+            val touch = View(this)
+            if (kind == chosen) {
+                touch.background = GradientDrawable().apply { setStroke(dp(4), col(look.accent)) }
+            }
+            touch.setOnClickListener { onClick() }
+            box.addView(touch)
+            return box
+        }
+
+        fun choose(kind: Int) {
+            prefs.edit().putInt("wall", kind).apply()
+            showLooks(1)
+        }
+
+        val cards = mutableListOf(
+            card(0, "🚫 من غير خلفية", null) { choose(0) },
+            card(-1, "📷 صورة من موبايلك", null) { pickPhoto() }
+        )
+        WALL_NAMES.forEachIndexed { index, name ->
+            cards.add(card(index + 1, name, WallpaperView(this, index + 1)) { choose(index + 1) })
+        }
+        addPairs(grid, cards, 150)
+    }
+
+    private fun pickPhoto() {
+        val pick = Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(pick, 55)
+        } catch (_: Exception) {
+            showText("مش قادر أفتح الصور", "مفيش برنامج صور على الموبايل يفتحها.")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != 55 || resultCode != RESULT_OK || uri == null) return
+        Thread {
+            val saved = saveWallpaperPhoto(this, uri)
+            ui.post {
+                if (saved) {
+                    prefs.edit().putInt("wall", -1).putInt("wall_stamp", prefs.getInt("wall_stamp", 0) + 1).apply()
+                    showLooks(1)
+                } else {
+                    showText("مش قادر أفتح الصورة", "جرب صورة تانية.")
+                }
+            }
+        }.start()
     }
 
     private fun syncTimer() {
@@ -964,6 +1233,7 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() {
         when {
             effectsPage != null -> closeEffects()
+            looksPage != null -> closeLooks()
             gamesPage != null -> closeGames()
             else -> super.onBackPressed()
         }
@@ -1297,17 +1567,48 @@ class MainActivity : AppCompatActivity() {
         EqPreset10("ببجي - خطوات الأقدام", listOf(1f, 2f, 1.5f, 0f, 2.5f, 4.5f, 5.5f, 6f, 5f, 3.5f)),
         EqPreset10("ببجي - احترافي", listOf(-2f, -1f, 0f, 0.5f, 2.5f, 4.5f, 6f, 7f, 6f, 4f)),
         EqPreset10("ببجي - ضرب النار والاتجاه", listOf(-3f, -2f, -0.5f, 1f, 3f, 5f, 6.5f, 7.5f, 7f, 5.5f)),
+        EqPreset10("فري فاير", listOf(0f, 0.5f, 0f, 0.5f, 2f, 4f, 6f, 6.5f, 5f, 3f)),
+        EqPreset10("كول أوف ديوتي", listOf(-1f, 0f, 0f, 1f, 2f, 4.5f, 6.5f, 6f, 4.5f, 3f)),
+        EqPreset10("فورتنايت", listOf(-2f, -1f, 0f, 0f, 2f, 4f, 5.5f, 7f, 6f, 4f)),
+        EqPreset10("بيس - ملعب الكورة", listOf(4f, 4.5f, 5f, 4f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
+        EqPreset10("سباق عربيات", listOf(7f, 6f, 4.5f, 2f, 0f, 1f, 2.5f, 3.5f, 3f, 2f)),
+        EqPreset10("تعليق المباريات", listOf(-2f, -1.5f, 0f, 2.5f, 5f, 6.5f, 6f, 4f, 1.5f, -1f)),
         EqPreset10("بيس قوي", listOf(7.5f, 6.5f, 5f, 3f, 1f, 0f, 0.5f, 1f, 1.5f, 1f)),
+        EqPreset10("بيس عميق", listOf(9.5f, 8.5f, 5.5f, 2f, 0f, -0.5f, 0.5f, 1.5f, 2f, 1.5f)),
+        EqPreset10("بيس جامد جداً", listOf(11f, 10f, 7f, 3f, 0f, 0f, 1f, 2f, 2f, 2f)),
         EqPreset10("دق العربية", listOf(10f, 9f, 6f, 1f, -1f, 0f, 1.5f, 3f, 4f, 3f)),
-        EqPreset10("شعبي", listOf(5f, 4f, 2.5f, 1.5f, 2.5f, 3.5f, 4f, 3.5f, 3f, 2f)),
         EqPreset10("مهرجانات", listOf(9f, 8f, 5f, 1.5f, 0f, 2f, 3.5f, 4.5f, 5f, 4f)),
+        EqPreset10("شعبي", listOf(5f, 4f, 2.5f, 1.5f, 2.5f, 3.5f, 4f, 3.5f, 3f, 2f)),
+        EqPreset10("راي", listOf(6f, 5f, 2.5f, 0.5f, 1.5f, 3f, 3.5f, 4f, 4f, 3f)),
         EqPreset10("طرب", listOf(3f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f, 2f, 1.5f, 1f)),
+        EqPreset10("أغاني عربي", listOf(4f, 3f, 1.5f, 0f, 1.5f, 3f, 3.5f, 3f, 3f, 2.5f)),
         EqPreset10("خليجي", listOf(5f, 4.5f, 3f, 1f, 1f, 2.5f, 3f, 2.5f, 3f, 2.5f)),
-        EqPreset10("أفلام سينما", listOf(5f, 4.5f, 3f, 1.5f, 0.5f, 0f, 0.5f, 1.5f, 2f, 1.5f)),
-        EqPreset10("مسلسلات - كلام واضح", listOf(-3f, -2f, -0.5f, 2f, 4.5f, 6f, 6.5f, 5f, 2.5f, 0.5f)),
         EqPreset10("قرآن", listOf(-3f, -2f, 0f, 2f, 3.5f, 4f, 3.5f, 2f, 0f, -1f)),
-        EqPreset10("سماعة بلوتوث", listOf(5f, 4f, 2f, 0f, 0f, 1f, 2f, 3f, 4f, 3.5f)),
-        EqPreset10("وقت النوم", listOf(1.5f, 1f, 0.5f, 0f, 1f, 1.5f, 0.5f, -2f, -4f, -5.5f))
+        EqPreset10("أناشيد", listOf(-1f, 0f, 1f, 2f, 3.5f, 4f, 3.5f, 2.5f, 2f, 1f)),
+        EqPreset10("أفلام سينما", listOf(5f, 4.5f, 3f, 1.5f, 0.5f, 0f, 0.5f, 1.5f, 2f, 1.5f)),
+        EqPreset10("أفلام أكشن", listOf(8f, 7f, 4.5f, 1.5f, 1f, 2.5f, 3.5f, 4.5f, 5f, 3.5f)),
+        EqPreset10("أفلام رعب", listOf(7f, 6f, 3f, 0f, -1f, 1f, 3f, 5f, 6f, 5f)),
+        EqPreset10("مسلسلات - كلام واضح", listOf(-3f, -2f, -0.5f, 2f, 4.5f, 6f, 6.5f, 5f, 2.5f, 0.5f)),
+        EqPreset10("يوتيوب", listOf(1f, 1f, 0.5f, 1f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
+        EqPreset10("بودكاست وراديو", listOf(-4f, -3f, 0f, 3f, 4f, 4.5f, 3.5f, 2f, 0f, -2f)),
+        EqPreset10("مكالمات - صوت واضح", listOf(-6f, -4f, -1f, 2f, 4f, 5f, 5f, 3f, 0f, -2f)),
+        EqPreset10("صوت المغني", listOf(-2f, -1.5f, 0f, 2f, 4.5f, 5.5f, 5f, 3.5f, 2f, 1f)),
+        EqPreset10("روك", listOf(4.5f, 3.5f, 1.5f, -0.5f, -1f, 1f, 3f, 4.5f, 5f, 4.5f)),
+        EqPreset10("ميتال", listOf(5f, 4f, 2f, -1f, -2f, 0f, 3f, 5f, 6f, 5f)),
+        EqPreset10("بوب", listOf(2.5f, 3f, 2f, 1f, 2.5f, 4f, 4.5f, 4f, 3.5f, 3f)),
+        EqPreset10("راب وتراب", listOf(8f, 7f, 4f, 1f, -0.5f, 1f, 2.5f, 4.5f, 5.5f, 4f)),
+        EqPreset10("حفلات ودي جي", listOf(7f, 6f, 3.5f, 0f, -1.5f, 0.5f, 3f, 5f, 6f, 5.5f)),
+        EqPreset10("ريمكس", listOf(8f, 6.5f, 3f, 0f, -1f, 1f, 3f, 4.5f, 6f, 6f)),
+        EqPreset10("جاز", listOf(3f, 2.5f, 1.5f, 2f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f)),
+        EqPreset10("كلاسيك", listOf(3.5f, 3f, 2f, 1f, 1.5f, 2f, 2.5f, 3.5f, 4.5f, 4f)),
+        EqPreset10("هادي - عزف", listOf(2f, 2.5f, 2f, 1.5f, 2.5f, 3f, 3.5f, 3f, 2.5f, 2f)),
+        EqPreset10("روقان", listOf(4f, 3.5f, 2.5f, 1.5f, 1f, 0.5f, -0.5f, -1.5f, -2.5f, -3.5f)),
+        EqPreset10("وقت النوم", listOf(1.5f, 1f, 0.5f, 0f, 1f, 1.5f, 0.5f, -2f, -4f, -5.5f)),
+        EqPreset10("بالليل", listOf(2f, 1.5f, 0.5f, 0f, 1.5f, 2f, 1f, -1f, -2.5f, -3.5f)),
+        EqPreset10("صوت حاد ونقي", listOf(-2.5f, -1.5f, -0.5f, 0f, 1f, 2.5f, 4f, 5.5f, 6.5f, 7f)),
+        EqPreset10("سماعة صغيرة", listOf(6f, 5f, 4f, 2f, 1f, 1f, 2f, 3f, 4f, 3f)),
+        EqPreset10("سماعة الموبايل", listOf(0f, 1f, 3f, 3f, 2f, 2f, 3f, 4f, 3f, 2f)),
+        EqPreset10("سماعة بلوتوث", listOf(5f, 4f, 2f, 0f, 0f, 1f, 2f, 3f, 4f, 3.5f))
     )
 
     private fun requestNotificationPermissionIfNeeded() {

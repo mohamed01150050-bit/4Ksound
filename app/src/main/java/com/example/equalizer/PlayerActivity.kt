@@ -1,6 +1,10 @@
 package com.example.equalizer
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.content.res.ColorStateList
+import android.view.animation.LinearInterpolator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -154,6 +158,8 @@ class PlayerActivity : AppCompatActivity() {
     private var videoScreen: VideoScreen? = null
     private var shownScreen = ""
     private lateinit var sortBtn: Button
+    private var wallShown = ""
+    private val moving = mutableListOf<ObjectAnimator>()
     private var tab = 0        // 0 library, 1 playlists, 2 folders, 3 video, 4 me
     private var chip = 0       // 0 songs, 1 artists, 2 albums
     private var group: String? = null
@@ -313,10 +319,25 @@ class PlayerActivity : AppCompatActivity() {
         }
         root.addView(tabs)
 
-        frame = FrameLayout(this).apply { setBackgroundColor(col(look.bg)) }
+        wallShown = wallSignature(prefs)
+        val wall = makeWallpaper(this, prefs)
+        frame = FrameLayout(this)
         frame.addView(root)
         keepClearOfSystemBars(frame)
-        setContentView(frame)
+        if (wall == null) {
+            frame.setBackgroundColor(col(look.bg))
+            setContentView(frame)
+        } else {
+            // The picture, then a veil in the look's colour so the words stay clear.
+            val outer = FrameLayout(this).apply { setBackgroundColor(col(look.bg)) }
+            outer.addView(wall)
+            val strength = intArrayOf(0x55, 0x88, 0xBB)[prefs.getInt("wall_dim", 1).coerceIn(0, 2)]
+            outer.addView(View(this).apply {
+                setBackgroundColor((col(look.bg) and 0x00FFFFFF) or (strength shl 24))
+            })
+            outer.addView(frame)
+            setContentView(outer)
+        }
         shownTrack = -1L
         paintSystemBars()
         render()
@@ -359,7 +380,7 @@ class PlayerActivity : AppCompatActivity() {
     @Suppress("DEPRECATION")
     private fun paintSystemBars() {
         window.decorView.setBackgroundColor(col(look.bg))
-        window.statusBarColor = col(look.bg)
+        window.statusBarColor = if (wallKind(prefs) == 0) col(look.bg) else Color.TRANSPARENT
         window.navigationBarColor = col(look.surface)
         window.decorView.systemUiVisibility = if (look.light) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
     }
@@ -1127,6 +1148,8 @@ class PlayerActivity : AppCompatActivity() {
         videoScreen = null
         overlay?.let { frame.removeView(it) }
         overlay = null
+        moving.forEach { it.cancel() }
+        moving.clear()
         nowSeek = null
         nowArt = null
         nowFav = null
@@ -1180,27 +1203,50 @@ class PlayerActivity : AppCompatActivity() {
         panel.animate().translationX(0f).setDuration(220L).start()
     }
 
+    // Turns for ever; it is paused and resumed with the music.
+    private fun endless(view: View, property: String, from: Float, to: Float, time: Long) {
+        val animator = ObjectAnimator.ofFloat(view, property, from, to)
+        animator.duration = time
+        animator.repeatCount = ValueAnimator.INFINITE
+        animator.interpolator = LinearInterpolator()
+        animator.start()
+        animator.pause()
+        moving.add(animator)
+    }
+
+    private fun circle(fill: Int, stroke: Int, width: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(fill)
+        setStroke(dp(width), stroke)
+    }
+
     private fun showNowPlaying() {
         closeOverlay()
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(col(look.bg))
-            setPadding(dp(20), dp(12), dp(20), dp(24))
+            setPadding(dp(20), dp(12), dp(20), dp(18))
             setOnClickListener { }
         }
         page.addView(flat("⌄  إغلاق", 15f) { closeOverlay() }, LinearLayout.LayoutParams(dp(120), dp(40)))
+
+        // The song picture as a turning record.
+        val size = minOf(dp(280), (resources.displayMetrics.heightPixels * 0.34f).toInt())
+        val disc = FrameLayout(this)
         val art = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            background = card(look.surface, look.line)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = circle(col(look.surface), col(look.accent), 3)
+            clipToOutline = true
         }
+        disc.addView(art, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+        val hole = View(this).apply { background = circle(col(look.bg), col(look.accent), 3) }
+        disc.addView(hole, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
         nowArt = art
-        page.addView(
-            art,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(12), 0, dp(20)) }
-        )
-        nowTitle = oneLine(label("", 20f, look.text)).apply { gravity = Gravity.CENTER }
+        page.addView(disc, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        endless(art, "rotation", 0f, 360f, 14_000L)
+
+        nowTitle = oneLine(label("", 21f, look.text)).apply { gravity = Gravity.CENTER }
         nowArtist = oneLine(label("", 14f, look.accent)).apply { gravity = Gravity.CENTER }
         page.addView(nowTitle)
         page.addView(nowArtist)
@@ -1208,6 +1254,9 @@ class PlayerActivity : AppCompatActivity() {
         val seek = SeekBar(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             setPadding(dp(12), dp(16), dp(12), dp(8))
+            progressTintList = ColorStateList.valueOf(col(look.accent))
+            thumbTintList = ColorStateList.valueOf(col(look.accent))
+            progressBackgroundTintList = ColorStateList.valueOf(col(look.text))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {}
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {
@@ -1228,12 +1277,29 @@ class PlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutDirection = View.LAYOUT_DIRECTION_LTR
+            clipChildren = false
         }
-        controls.addView(flat("⏮", 30f) { command(PlayerService.ACTION_PREVIOUS) }, LinearLayout.LayoutParams(dp(80), dp(70)))
-        val playBtn = flat("▶", 40f) { command(PlayerService.ACTION_TOGGLE) }
+        fun side(text: String, action: String) = flat(text, 22f) { command(action) }.apply {
+            background = circle(col(look.surface), col(look.line), 1)
+        }
+        controls.addView(side("⏮", PlayerService.ACTION_PREVIOUS), LinearLayout.LayoutParams(dp(60), dp(60)))
+        val middle = FrameLayout(this).apply { clipChildren = false }
+        // A ring that spreads out from the play button while music plays.
+        val ring = View(this).apply {
+            background = circle(Color.TRANSPARENT, col(look.accent), 2)
+            alpha = 0f
+        }
+        middle.addView(ring, FrameLayout.LayoutParams(dp(80), dp(80), Gravity.CENTER))
+        endless(ring, "scaleX", 1f, 1.4f, 1500L)
+        endless(ring, "scaleY", 1f, 1.4f, 1500L)
+        endless(ring, "alpha", 0.8f, 0f, 1500L)
+        val playBtn = flat("▶", 32f) { command(PlayerService.ACTION_TOGGLE) }
+        playBtn.background = circle(col(look.accent), col(look.accent), 1)
+        playBtn.setTextColor(col(look.onAccent))
         nowPlay = playBtn
-        controls.addView(playBtn, LinearLayout.LayoutParams(dp(100), dp(70)))
-        controls.addView(flat("⏭", 30f) { command(PlayerService.ACTION_NEXT) }, LinearLayout.LayoutParams(dp(80), dp(70)))
+        middle.addView(playBtn, FrameLayout.LayoutParams(dp(80), dp(80), Gravity.CENTER))
+        controls.addView(middle, LinearLayout.LayoutParams(dp(130), dp(112)))
+        controls.addView(side("⏭", PlayerService.ACTION_NEXT), LinearLayout.LayoutParams(dp(60), dp(60)))
         page.addView(controls)
 
         val modes = LinearLayout(this).apply {
@@ -1242,11 +1308,15 @@ class PlayerActivity : AppCompatActivity() {
         }
         val shuffle = flat("", 13f) {}
         val repeat = flat("", 13f) {}
+        fun capsule(button: Button, on: Boolean) {
+            button.background = card(if (on) look.accent else look.surface, if (on) look.accent else look.line)
+            button.setTextColor(col(if (on) look.onAccent else look.text))
+        }
         fun syncModes() {
             shuffle.text = if (PlayerService.shuffle) "🔀 عشوائي: شغال" else "🔀 عشوائي: لأ"
-            shuffle.setTextColor(col(if (PlayerService.shuffle) look.accent else look.text))
+            capsule(shuffle, PlayerService.shuffle)
             repeat.text = listOf("➡ من غير تكرار", "🔁 تكرار الكل", "🔂 تكرار الأغنية")[PlayerService.repeat]
-            repeat.setTextColor(col(if (PlayerService.repeat != 0) look.accent else look.text))
+            capsule(repeat, PlayerService.repeat != 0)
         }
         shuffle.setOnClickListener {
             PlayerService.setShuffled(!PlayerService.shuffle)
@@ -1259,13 +1329,20 @@ class PlayerActivity : AppCompatActivity() {
             syncModes()
         }
         syncModes()
-        val favorite = flat("♡", 28f) { PlayerService.current()?.let { toggleFavorite(it) } }
+        val favorite = flat("♡", 30f) {}
+        favorite.setOnClickListener {
+            PlayerService.current()?.let { toggleFavorite(it) }
+            // The heart jumps.
+            favorite.scaleX = 1.8f
+            favorite.scaleY = 1.8f
+            favorite.animate().scaleX(1f).scaleY(1f).setDuration(350L).start()
+        }
         nowFav = favorite
-        modes.addView(shuffle, LinearLayout.LayoutParams(0, dp(46), 1f))
-        modes.addView(favorite, LinearLayout.LayoutParams(dp(64), dp(52)))
-        modes.addView(repeat, LinearLayout.LayoutParams(0, dp(46), 1f))
+        modes.addView(shuffle, LinearLayout.LayoutParams(0, dp(42), 1f))
+        modes.addView(favorite, LinearLayout.LayoutParams(dp(64), dp(56)))
+        modes.addView(repeat, LinearLayout.LayoutParams(0, dp(42), 1f))
         page.addView(modes)
-        page.addView(flat("🎚  ضبط الصوت", 15f) { openEq("") }, LinearLayout.LayoutParams(dp(200), dp(46)))
+        page.addView(flat("🎚  ضبط الصوت", 15f) { openEq("") }, LinearLayout.LayoutParams(dp(200), dp(44)))
 
         overlay = page
         frame.addView(page)
@@ -1313,17 +1390,25 @@ class PlayerActivity : AppCompatActivity() {
         nowTitle?.text = track.title
         nowArtist?.text = track.artist
         nowPlay?.text = icon
+        for (animator in moving) {
+            if (PlayerService.playing && animator.isPaused) animator.resume()
+            else if (!PlayerService.playing && !animator.isPaused) {
+                animator.pause()
+                // The ring disappears when the music stops.
+                if (animator.propertyName == "alpha") (animator.target as? View)?.alpha = 0f
+            }
+        }
         val seek = nowSeek ?: return
         val position = PlayerService.instance?.position() ?: 0
         seek.max = maxOf(1, track.duration)
         if (!dragging) seek.progress = position
-        nowTime?.text = "${timeText(position)} / ${timeText(track.duration)}"
+        nowTime?.text = "\u200E${timeText(position)} / ${timeText(track.duration)}"
     }
 
     override fun onResume() {
         super.onResume()
         // The look may have been changed on the equalizer screen.
-        if (prefs.getInt("look", 0) != lookIndex) build()
+        if (prefs.getInt("look", 0) != lookIndex || wallSignature(prefs) != wallShown) build()
         ui.removeCallbacks(tick)
         ui.post(tick)
         videoScreen?.comeBack()
