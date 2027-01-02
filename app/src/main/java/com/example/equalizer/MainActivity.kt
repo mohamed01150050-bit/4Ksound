@@ -20,6 +20,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
@@ -41,6 +42,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -143,18 +145,33 @@ val LOOKS = listOf(
         corners(0, 14), 2, true, THUMB_SQUARE, 3f)
 )
 
-private val CATEGORIES = listOf("ألعاب", "بيس", "أغاني عربي", "أغاني وموسيقى", "أفلام وفيديو", "قرآن وكلام", "سماعات وعام")
+private val CATEGORIES = listOf("ألعاب", "بيس", "أغاني", "فيديو وكلام", "عام")
 
 private fun categoryOf(name: String): String = when {
-    name.startsWith("ببجي") || name in listOf("فري فاير", "كول أوف ديوتي", "فورتنايت",
-        "بيس - ملعب الكورة", "سباق عربيات", "تعليق المباريات") -> "ألعاب"
-    name in listOf("بيس قوي", "بيس عميق", "بيس جامد جداً", "دق العربية") -> "بيس"
-    name in listOf("مهرجانات", "شعبي", "راي", "طرب", "أغاني عربي", "خليجي") -> "أغاني عربي"
-    name in listOf("صوت المغني", "روك", "ميتال", "بوب", "راب وتراب", "حفلات ودي جي", "ريمكس",
-        "جاز", "كلاسيك", "هادي - عزف", "روقان") -> "أغاني وموسيقى"
-    name in listOf("أفلام سينما", "أفلام أكشن", "أفلام رعب", "مسلسلات - كلام واضح", "يوتيوب") -> "أفلام وفيديو"
-    name in listOf("قرآن", "أناشيد", "بودكاست وراديو", "مكالمات - صوت واضح") -> "قرآن وكلام"
-    else -> "سماعات وعام"
+    name.startsWith("ببجي") -> "ألعاب"
+    name == "بيس قوي" || name == "دق العربية" -> "بيس"
+    name in listOf("شعبي", "مهرجانات", "طرب", "خليجي") -> "أغاني"
+    name in listOf("أفلام سينما", "مسلسلات - كلام واضح", "قرآن") -> "فيديو وكلام"
+    else -> "عام"
+}
+
+private fun iconOf(name: String): String = when (name) {
+    "ببجي - خطوات الأقدام" -> "👣"
+    "ببجي - احترافي" -> "🏆"
+    "ببجي - ضرب النار والاتجاه" -> "🎯"
+    "بيس قوي" -> "🔊"
+    "دق العربية" -> "🚗"
+    "شعبي" -> "🥁"
+    "مهرجانات" -> "🎉"
+    "طرب" -> "🎻"
+    "خليجي" -> "🎶"
+    "أفلام سينما" -> "🎬"
+    "مسلسلات - كلام واضح" -> "🗣"
+    "قرآن" -> "📖"
+    "مسطح" -> "➖"
+    "سماعة بلوتوث" -> "🎧"
+    "وقت النوم" -> "🌙"
+    else -> "🎚"
 }
 
 /** All ten sliders are drawn by this one light view. */
@@ -382,7 +399,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(soundBox, rowParams(LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        presetBtn = button("") { showCategories() }
+        presetBtn = button("") { showEffects("الكل") }
         presetBtn.textSize = 15f
         presetRow.addView(presetBtn, cellParams(1f, 8))
         favBtn = button("☆") { toggleFavorite() }
@@ -532,6 +549,7 @@ class MainActivity : AppCompatActivity() {
         setPadding(dp(4), 0, dp(4), 0)
         background = shape(col(look.surface), col(if (look.outline) look.accent else look.line))
         setTextColor(col(look.text))
+        pressEffect(this)
         setOnClickListener { onClick() }
     }
 
@@ -614,7 +632,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncPresetButton() {
-        presetBtn.text = "النمط:  ${shownName(activePresetName)}  ▾"
+        presetBtn.text = "${iconOf(activePresetName)}  ${shownName(activePresetName)}  ▾"
         val isFav = activePresetName in favorites()
         favBtn.text = if (isFav) "★" else "☆"
         favBtn.setTextColor(col(if (isFav) look.accent else look.text))
@@ -650,52 +668,133 @@ class MainActivity : AppCompatActivity() {
 
     private fun darkDialog() = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
 
-    private fun showCategories() {
-        val titles = arrayOf("★ المفضلة", "أنماطي") + CATEGORIES.toTypedArray()
-        darkDialog()
-            .setTitle("اختار القسم")
-            .setItems(titles) { _, which ->
-                when (which) {
-                    0 -> showFavorites()
-                    1 -> showPresets("أنماطي", presets.filter { it.isCustom }, "لسه محفظتش أي نمط. اظبط السلايدرز ودوس حفظ.")
-                    else -> {
-                        val category = CATEGORIES[which - 2]
-                        showPresets(category, presets.filter { !it.isCustom && categoryOf(it.name) == category }, "")
-                    }
+    private var effectsPage: View? = null
+
+    private fun closeEffects() {
+        effectsPage?.let { frame.removeView(it) }
+        effectsPage = null
+    }
+
+    /** A full page of effect cards: tap to use, hold to add to favourites. */
+    private fun showEffects(start: String) {
+        closeEffects()
+        val groups = listOf("الكل", "⭐ المفضلة") + CATEGORIES + "أنماطي"
+        var chosen = start
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col(look.bg))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener { }
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(TextView(this).apply {
+            text = "المؤثرات"
+            textSize = 22f
+            setTextColor(col(look.text))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(button("رجوع") { closeEffects() }, LinearLayout.LayoutParams(dp(90), dp(40)))
+        page.addView(top, rowParams(dp(44)))
+
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tabs)
+        }
+        page.addView(tabScroll, rowParams(dp(42)))
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(
+            ScrollView(this).apply { addView(grid) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        page.addView(TextView(this).apply {
+            text = "دوسة تشغّل المؤثر • دوسة مطولة تضيفه للمفضلة"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(col(look.text))
+            alpha = 0.6f
+        })
+
+        fun fill() {
+            tabs.removeAllViews()
+            groups.forEach { name ->
+                val tab = button(name) {
+                    chosen = name
+                    fill()
+                }
+                tab.setPadding(dp(16), 0, dp(16), 0)
+                if (name == chosen) {
+                    tab.background = shape(col(look.accent), col(look.accent))
+                    tab.setTextColor(col(look.onAccent))
+                }
+                tabs.addView(tab, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(6) })
+            }
+            val stars = favorites()
+            val shown = presets.filter {
+                when (chosen) {
+                    "الكل" -> !(it.isCustom && it.name == "Custom")
+                    "⭐ المفضلة" -> it.name in stars
+                    "أنماطي" -> it.isCustom
+                    else -> !it.isCustom && categoryOf(it.name) == chosen
                 }
             }
-            .setNegativeButton("إلغاء", null)
-            .show()
-    }
-
-    private fun showFavorites() {
-        val set = favorites()
-        showPresets("المفضلة", presets.filter { it.name in set }, "مفيش مفضلة لسه. اختار نمط ودوس على النجمة ☆.")
-    }
-
-    private fun showPresets(title: String, list: List<EqPreset10>, emptyText: String) {
-        val builder = darkDialog().setTitle(title)
-        if (list.isEmpty()) {
-            builder.setMessage(emptyText)
-        } else {
-            val names = list.map { shownName(it.name) }.toTypedArray()
-            val checked = list.indexOfFirst { it.name == activePresetName }
-            builder.setSingleChoiceItems(names, checked) { dialog, which ->
-                selectPreset(list[which])
-                dialog.dismiss()
+            grid.removeAllViews()
+            if (shown.isEmpty()) {
+                grid.addView(TextView(this).apply {
+                    text = if (chosen == "أنماطي") "لسه محفظتش أي نمط. اظبط السلايدرز ودوس حفظ."
+                    else "مفيش مفضلة لسه. دوس مطولاً على أي مؤثر."
+                    textSize = 15f
+                    gravity = Gravity.CENTER
+                    setPadding(dp(16), dp(40), dp(16), dp(16))
+                    setTextColor(col(look.text))
+                })
+            }
+            shown.chunked(2).forEach { pair ->
+                val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                pair.forEach { preset ->
+                    val star = if (preset.name in stars) "  ⭐" else ""
+                    val card = button("${iconOf(preset.name)}$star\n${shownName(preset.name)}") {
+                        selectPreset(preset)
+                        fill()
+                    }
+                    card.textSize = 15f
+                    card.setPadding(dp(6), dp(6), dp(6), dp(6))
+                    if (preset.name == activePresetName) {
+                        card.background = shape(col(look.accent), col(look.accent))
+                        card.setTextColor(col(look.onAccent))
+                    }
+                    card.setOnLongClickListener {
+                        val set = HashSet(favorites())
+                        if (!set.remove(preset.name)) set.add(preset.name)
+                        prefs.edit().putStringSet("favorites", set).apply()
+                        syncPresetButton()
+                        fill()
+                        true
+                    }
+                    line.addView(card, LinearLayout.LayoutParams(0, dp(96), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+                }
+                if (pair.size == 1) line.addView(View(this), LinearLayout.LayoutParams(0, dp(96), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+                grid.addView(line)
             }
         }
-        builder.setNegativeButton("رجوع") { _, _ -> showCategories() }.show()
+        fill()
+        effectsPage = page
+        frame.addView(page)
+        slideIn(page)
     }
 
     private fun showMenu() {
-        val items = arrayOf("🎮 ألعابي", "🎨 الأشكال", "★ المفضلة", "⏰ مؤقت النوم", "📤 مشاركة النمط", "❓ طريقة الاستخدام", "📱 عن البرنامج")
+        val clean = if (prefs.getBoolean("bt_clean", true)) "شغال" else "مقفول"
+        val items = arrayOf("🎧 تنضيف صوت البلوتوث: $clean", "🎮 ألعابي", "🎨 الأشكال", "★ المفضلة", "⏰ مؤقت النوم", "📤 مشاركة النمط", "❓ طريقة الاستخدام", "📱 عن البرنامج")
         darkDialog()
             .setItems(items) { _, which ->
-                when (which) {
+                when (which - 1) {
+                    -1 -> toggleCleanBluetooth()
                     0 -> showGames()
                     1 -> showLooks()
-                    2 -> showFavorites()
+                    2 -> showEffects("⭐ المفضلة")
                     3 -> showSleepTimer()
                     4 -> sharePreset()
                     5 -> showText("طريقة الاستخدام",
@@ -704,6 +803,17 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .show()
+    }
+
+    private fun toggleCleanBluetooth() {
+        val on = !prefs.getBoolean("bt_clean", true)
+        prefs.edit().putBoolean("bt_clean", on).apply()
+        sendIfRunning()
+        showText(
+            "تنضيف صوت البلوتوث",
+            if (on) "شغال ✅\nبيشتغل على سماعة البلوتوث بس: بيقلل الزيادة اللي بتعمل تغبيشة. الصوت ممكن يبقى أوطى شوية."
+            else "مقفول.\nالمؤثرات هتشتغل بكامل قوتها."
+        )
     }
 
     private fun showText(title: String, message: String) {
@@ -852,7 +962,11 @@ class MainActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION", "MissingSuperCall")
     override fun onBackPressed() {
-        if (gamesPage != null) closeGames() else super.onBackPressed()
+        when {
+            effectsPage != null -> closeEffects()
+            gamesPage != null -> closeGames()
+            else -> super.onBackPressed()
+        }
     }
 
     private fun showGames() {
@@ -1183,48 +1297,17 @@ class MainActivity : AppCompatActivity() {
         EqPreset10("ببجي - خطوات الأقدام", listOf(1f, 2f, 1.5f, 0f, 2.5f, 4.5f, 5.5f, 6f, 5f, 3.5f)),
         EqPreset10("ببجي - احترافي", listOf(-2f, -1f, 0f, 0.5f, 2.5f, 4.5f, 6f, 7f, 6f, 4f)),
         EqPreset10("ببجي - ضرب النار والاتجاه", listOf(-3f, -2f, -0.5f, 1f, 3f, 5f, 6.5f, 7.5f, 7f, 5.5f)),
-        EqPreset10("فري فاير", listOf(0f, 0.5f, 0f, 0.5f, 2f, 4f, 6f, 6.5f, 5f, 3f)),
-        EqPreset10("كول أوف ديوتي", listOf(-1f, 0f, 0f, 1f, 2f, 4.5f, 6.5f, 6f, 4.5f, 3f)),
-        EqPreset10("فورتنايت", listOf(-2f, -1f, 0f, 0f, 2f, 4f, 5.5f, 7f, 6f, 4f)),
-        EqPreset10("بيس - ملعب الكورة", listOf(4f, 4.5f, 5f, 4f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
-        EqPreset10("سباق عربيات", listOf(7f, 6f, 4.5f, 2f, 0f, 1f, 2.5f, 3.5f, 3f, 2f)),
-        EqPreset10("تعليق المباريات", listOf(-2f, -1.5f, 0f, 2.5f, 5f, 6.5f, 6f, 4f, 1.5f, -1f)),
         EqPreset10("بيس قوي", listOf(7.5f, 6.5f, 5f, 3f, 1f, 0f, 0.5f, 1f, 1.5f, 1f)),
-        EqPreset10("بيس عميق", listOf(9.5f, 8.5f, 5.5f, 2f, 0f, -0.5f, 0.5f, 1.5f, 2f, 1.5f)),
-        EqPreset10("بيس جامد جداً", listOf(11f, 10f, 7f, 3f, 0f, 0f, 1f, 2f, 2f, 2f)),
         EqPreset10("دق العربية", listOf(10f, 9f, 6f, 1f, -1f, 0f, 1.5f, 3f, 4f, 3f)),
-        EqPreset10("مهرجانات", listOf(9f, 8f, 5f, 1.5f, 0f, 2f, 3.5f, 4.5f, 5f, 4f)),
         EqPreset10("شعبي", listOf(5f, 4f, 2.5f, 1.5f, 2.5f, 3.5f, 4f, 3.5f, 3f, 2f)),
-        EqPreset10("راي", listOf(6f, 5f, 2.5f, 0.5f, 1.5f, 3f, 3.5f, 4f, 4f, 3f)),
+        EqPreset10("مهرجانات", listOf(9f, 8f, 5f, 1.5f, 0f, 2f, 3.5f, 4.5f, 5f, 4f)),
         EqPreset10("طرب", listOf(3f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f, 2f, 1.5f, 1f)),
-        EqPreset10("أغاني عربي", listOf(4f, 3f, 1.5f, 0f, 1.5f, 3f, 3.5f, 3f, 3f, 2.5f)),
         EqPreset10("خليجي", listOf(5f, 4.5f, 3f, 1f, 1f, 2.5f, 3f, 2.5f, 3f, 2.5f)),
-        EqPreset10("قرآن", listOf(-3f, -2f, 0f, 2f, 3.5f, 4f, 3.5f, 2f, 0f, -1f)),
-        EqPreset10("أناشيد", listOf(-1f, 0f, 1f, 2f, 3.5f, 4f, 3.5f, 2.5f, 2f, 1f)),
         EqPreset10("أفلام سينما", listOf(5f, 4.5f, 3f, 1.5f, 0.5f, 0f, 0.5f, 1.5f, 2f, 1.5f)),
-        EqPreset10("أفلام أكشن", listOf(8f, 7f, 4.5f, 1.5f, 1f, 2.5f, 3.5f, 4.5f, 5f, 3.5f)),
-        EqPreset10("أفلام رعب", listOf(7f, 6f, 3f, 0f, -1f, 1f, 3f, 5f, 6f, 5f)),
         EqPreset10("مسلسلات - كلام واضح", listOf(-3f, -2f, -0.5f, 2f, 4.5f, 6f, 6.5f, 5f, 2.5f, 0.5f)),
-        EqPreset10("يوتيوب", listOf(1f, 1f, 0.5f, 1f, 2.5f, 3.5f, 4f, 3f, 2f, 1.5f)),
-        EqPreset10("بودكاست وراديو", listOf(-4f, -3f, 0f, 3f, 4f, 4.5f, 3.5f, 2f, 0f, -2f)),
-        EqPreset10("مكالمات - صوت واضح", listOf(-6f, -4f, -1f, 2f, 4f, 5f, 5f, 3f, 0f, -2f)),
-        EqPreset10("صوت المغني", listOf(-2f, -1.5f, 0f, 2f, 4.5f, 5.5f, 5f, 3.5f, 2f, 1f)),
-        EqPreset10("روك", listOf(4.5f, 3.5f, 1.5f, -0.5f, -1f, 1f, 3f, 4.5f, 5f, 4.5f)),
-        EqPreset10("ميتال", listOf(5f, 4f, 2f, -1f, -2f, 0f, 3f, 5f, 6f, 5f)),
-        EqPreset10("بوب", listOf(2.5f, 3f, 2f, 1f, 2.5f, 4f, 4.5f, 4f, 3.5f, 3f)),
-        EqPreset10("راب وتراب", listOf(8f, 7f, 4f, 1f, -0.5f, 1f, 2.5f, 4.5f, 5.5f, 4f)),
-        EqPreset10("حفلات ودي جي", listOf(7f, 6f, 3.5f, 0f, -1.5f, 0.5f, 3f, 5f, 6f, 5.5f)),
-        EqPreset10("ريمكس", listOf(8f, 6.5f, 3f, 0f, -1f, 1f, 3f, 4.5f, 6f, 6f)),
-        EqPreset10("جاز", listOf(3f, 2.5f, 1.5f, 2f, 2.5f, 2f, 2.5f, 3f, 3.5f, 3f)),
-        EqPreset10("كلاسيك", listOf(3.5f, 3f, 2f, 1f, 1.5f, 2f, 2.5f, 3.5f, 4.5f, 4f)),
-        EqPreset10("هادي - عزف", listOf(2f, 2.5f, 2f, 1.5f, 2.5f, 3f, 3.5f, 3f, 2.5f, 2f)),
-        EqPreset10("روقان", listOf(4f, 3.5f, 2.5f, 1.5f, 1f, 0.5f, -0.5f, -1.5f, -2.5f, -3.5f)),
-        EqPreset10("وقت النوم", listOf(1.5f, 1f, 0.5f, 0f, 1f, 1.5f, 0.5f, -2f, -4f, -5.5f)),
-        EqPreset10("بالليل", listOf(2f, 1.5f, 0.5f, 0f, 1.5f, 2f, 1f, -1f, -2.5f, -3.5f)),
-        EqPreset10("صوت حاد ونقي", listOf(-2.5f, -1.5f, -0.5f, 0f, 1f, 2.5f, 4f, 5.5f, 6.5f, 7f)),
-        EqPreset10("سماعة صغيرة", listOf(6f, 5f, 4f, 2f, 1f, 1f, 2f, 3f, 4f, 3f)),
-        EqPreset10("سماعة الموبايل", listOf(0f, 1f, 3f, 3f, 2f, 2f, 3f, 4f, 3f, 2f)),
-        EqPreset10("سماعة بلوتوث", listOf(5f, 4f, 2f, 0f, 0f, 1f, 2f, 3f, 4f, 3.5f))
+        EqPreset10("قرآن", listOf(-3f, -2f, 0f, 2f, 3.5f, 4f, 3.5f, 2f, 0f, -1f)),
+        EqPreset10("سماعة بلوتوث", listOf(5f, 4f, 2f, 0f, 0f, 1f, 2f, 3f, 4f, 3.5f)),
+        EqPreset10("وقت النوم", listOf(1.5f, 1f, 0.5f, 0f, 1f, 1.5f, 0.5f, -2f, -4f, -5.5f))
     )
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -1420,7 +1503,18 @@ class MainActivity : AppCompatActivity() {
             return START_STICKY
         }
 
+        private var bluetoothClean = false
+
+        private fun onBluetooth(): Boolean = try {
+            audioManager().getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        } catch (_: Exception) {
+            false
+        }
+
         private fun applyAll() {
+            bluetoothClean = onBluetooth() &&
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("bt_clean", true)
             if (!ready) setupEffects()
             applyBands()
             applyExtras()
@@ -1460,10 +1554,16 @@ class MainActivity : AppCompatActivity() {
                             eq.setBand(i, DynamicsProcessing.EqBand(true, bandCutoffsHz[i], currentBands[i]))
                         }
                         dp.setPreEqAllChannelsTo(eq)
-                        dp.setInputGainAllChannelsTo(currentBoost / 100f)
+                        // Over Bluetooth leave room for the raised bands, so nothing overloads.
+                        var gain = currentBoost / 100f
+                        if (bluetoothClean) gain -= maxOf(0f, currentBands.maxOrNull() ?: 0f) * 0.7f
+                        dp.setInputGainAllChannelsTo(gain)
                         // Holds the peaks just under full volume so they do not crackle.
                         dp.setLimiterAllChannelsTo(
-                            DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 50f, -1f, 0f)
+                            DynamicsProcessing.Limiter(
+                                true, true, 0, 1f, if (bluetoothClean) 150f else 60f,
+                                if (bluetoothClean) 20f else 50f, if (bluetoothClean) -3f else -1f, 0f
+                            )
                         )
                         dp.enabled = true
                     } catch (_: Exception) {
@@ -1494,7 +1594,8 @@ class MainActivity : AppCompatActivity() {
         private fun applyExtras() {
             try {
                 bassBoost?.let {
-                    if (currentBass > 0 && it.strengthSupported) it.setStrength(currentBass.toShort())
+                    val strength = if (bluetoothClean) currentBass / 2 else currentBass
+                    if (currentBass > 0 && it.strengthSupported) it.setStrength(strength.toShort())
                     it.enabled = currentBass > 0
                 }
             } catch (_: Exception) {

@@ -40,6 +40,7 @@ import android.text.TextWatcher
 import android.util.LruCache
 import android.util.Size
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -49,12 +50,10 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.MediaController
 import android.widget.RemoteViews
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.VideoView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -86,9 +85,35 @@ fun keepClearOfSystemBars(view: View) {
     view.post { view.requestApplyInsets() }
 }
 
+/** Buttons shrink a little while the finger is on them. */
+@Suppress("ClickableViewAccessibility")
+fun pressEffect(view: View) {
+    view.setOnTouchListener { v, event ->
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70L).start()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                v.animate().scaleX(1f).scaleY(1f).setDuration(160L).start()
+        }
+        false
+    }
+}
+
+/** A new page rises into place. */
+fun slideIn(view: View) {
+    view.alpha = 0f
+    view.translationY = 60f * view.resources.displayMetrics.density
+    view.animate().alpha(1f).translationY(0f).setDuration(260L).start()
+}
+
+private val SORTS = arrayOf(
+    "الاسم: أ ← ي", "الاسم: ي ← أ", "الأحدث الأول", "الأقدم الأول", "الفنان",
+    "الألبوم", "الأطول الأول", "الأقصر الأول", "ترتيبي أنا ✋"
+)
+private const val MANUAL_SORT = 8
+
 private class Playlist(var name: String, val ids: MutableList<Long>)
 
-private class Video(val id: Long, val title: String, val folder: String, val duration: Int)
+class Video(val id: Long, val title: String, val folder: String, val duration: Int)
 
 /** One line in a list: a song, or a group (artist, album, folder). */
 private class Row(
@@ -126,7 +151,9 @@ class PlayerActivity : AppCompatActivity() {
 
     private var tracks: List<Track> = emptyList()
     private var videos: List<Video> = emptyList()
-    private var videoView: VideoView? = null
+    private var videoScreen: VideoScreen? = null
+    private var shownScreen = ""
+    private lateinit var sortBtn: Button
     private var tab = 0        // 0 library, 1 playlists, 2 folders, 3 video, 4 me
     private var chip = 0       // 0 songs, 1 artists, 2 albums
     private var group: String? = null
@@ -210,6 +237,8 @@ class PlayerActivity : AppCompatActivity() {
             render()
         }
         header.addView(backBtn, LinearLayout.LayoutParams(dp(72), dp(40)))
+        sortBtn = flat("⇅", 22f) { showSort() }
+        header.addView(sortBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
         header.addView(flat("🔍", 20f) { toggleSearch() }, LinearLayout.LayoutParams(dp(48), dp(44)))
         root.addView(header)
 
@@ -317,6 +346,7 @@ class PlayerActivity : AppCompatActivity() {
         setPadding(0, 0, 0, 0)
         setBackgroundColor(Color.TRANSPARENT)
         setTextColor(col(look.text))
+        pressEffect(this)
         setOnClickListener { onClick() }
     }
 
@@ -341,12 +371,20 @@ class PlayerActivity : AppCompatActivity() {
             setBackgroundColor(col(look.bg))
             setOnClickListener { }
         }
-        splash.addView(label("🎧", 72f, look.accent).apply { gravity = Gravity.CENTER })
-        splash.addView(label("AboGad Music", 30f, look.accent).apply { gravity = Gravity.CENTER })
+        val logo = label("🎧", 72f, look.accent).apply { gravity = Gravity.CENTER }
+        val name = label("AboGad Music", 30f, look.accent).apply { gravity = Gravity.CENTER }
+        splash.addView(logo)
+        splash.addView(name)
         frame.addView(splash)
+        logo.scaleX = 0.2f
+        logo.scaleY = 0.2f
+        logo.animate().scaleX(1.15f).scaleY(1.15f).rotationBy(360f).setDuration(700L).start()
+        name.alpha = 0f
+        name.translationY = dp(40).toFloat()
+        name.animate().alpha(1f).translationY(0f).setStartDelay(250L).setDuration(500L).start()
         splash.postDelayed({
             splash.animate().alpha(0f).setDuration(300L).withEndAction { frame.removeView(splash) }
-        }, 900L)
+        }, 1300L)
     }
 
     private fun render() {
@@ -372,7 +410,13 @@ class PlayerActivity : AppCompatActivity() {
             chips.addView(button, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
         }
 
+        sortBtn.visibility = if (canSort()) View.VISIBLE else View.GONE
         content.removeAllViews()
+        val screenNow = "$tab/$chip/$group"
+        if (screenNow != shownScreen) {
+            shownScreen = screenNow
+            slideIn(content)
+        }
         when {
             query.isNotEmpty() -> content.addView(list(songs {
                 it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true)
@@ -410,7 +454,7 @@ class PlayerActivity : AppCompatActivity() {
             ) { play(queue, index) }
         }
 
-    private fun songs(filter: (Track) -> Boolean): List<Row> = songRows(tracks.filter(filter))
+    private fun songs(filter: (Track) -> Boolean): List<Row> = songRows(sorted(tracks.filter(filter)))
 
     private fun groups(key: (Track) -> String, icon: String): List<Row> =
         tracks.groupBy(key).toList().sortedBy { it.first.lowercase() }.map { (name, list) ->
@@ -419,6 +463,176 @@ class PlayerActivity : AppCompatActivity() {
                 render()
             }
         }
+
+    // ---- sorting
+
+    private fun manualOrder(): List<Long> =
+        (prefs.getString("manual_order", "") ?: "").split(",").mapNotNull { it.toLongOrNull() }
+
+    private fun sorted(list: List<Track>): List<Track> = when (prefs.getInt("sort", 0)) {
+        1 -> list.sortedByDescending { it.title.lowercase() }
+        2 -> list.sortedByDescending { it.added }
+        3 -> list.sortedBy { it.added }
+        4 -> list.sortedBy { it.artist.lowercase() }
+        5 -> list.sortedBy { it.album.lowercase() }
+        6 -> list.sortedByDescending { it.duration }
+        7 -> list.sortedBy { it.duration }
+        MANUAL_SORT -> {
+            val place = manualOrder().withIndex().associate { it.value to it.index }
+            list.sortedBy { place[it.id] ?: Int.MAX_VALUE }
+        }
+        else -> list.sortedBy { it.title.lowercase() }
+    }
+
+    // Sorting makes sense only where songs are listed.
+    private fun canSort(): Boolean = query.isEmpty() && when (tab) {
+        0 -> group != null || chip == 0
+        1 -> group != null && group != RECENT
+        2 -> group != null
+        else -> false
+    }
+
+    private fun ownPlaylist(): Playlist? =
+        if (tab == 1) playlists().find { it.name == group } else null
+
+    private fun shownSongs(): List<Track> {
+        val name = group
+        return when {
+            tab == 1 && name == FAVORITES -> sorted(favoriteTracks())
+            tab == 2 -> sorted(tracks.filter { it.folder == name })
+            name != null -> sorted(tracks.filter { if (chip == 1) it.artist == name else it.album == name })
+            else -> sorted(tracks)
+        }
+    }
+
+    private fun showSort() {
+        // A playlist has its own order: arrange it by hand.
+        val playlist = ownPlaylist()
+        if (playlist != null) {
+            val byId = tracks.associateBy { it.id }
+            showReorder(playlist.ids.mapNotNull { byId[it] }, playlist.name)
+            return
+        }
+        darkDialog()
+            .setTitle("ترتيب الأغاني")
+            .setSingleChoiceItems(SORTS, prefs.getInt("sort", 0)) { dialog, which ->
+                dialog.dismiss()
+                if (which == MANUAL_SORT) {
+                    showReorder(shownSongs(), null)
+                } else {
+                    prefs.edit().putInt("sort", which).apply()
+                    render()
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun saveOrder(list: List<Track>, playlistName: String?) {
+        if (playlistName != null) {
+            val all = playlists()
+            val playlist = all.find { it.name == playlistName } ?: return
+            // Songs that are no longer on the phone stay at the end.
+            val rest = playlist.ids.filter { id -> list.none { it.id == id } }
+            playlist.ids.clear()
+            playlist.ids.addAll(list.map { it.id } + rest)
+            savePlaylists(all)
+        } else {
+            // Only the songs on this page move; the others keep their places.
+            val moved = list.map { it.id }.toHashSet()
+            val next = list.iterator()
+            val order = sorted(tracks).map { if (it.id in moved) next.next().id else it.id }
+            prefs.edit().putString("manual_order", order.joinToString(",")).putInt("sort", MANUAL_SORT).apply()
+        }
+    }
+
+    /** Drag a song by the ☰ handle on the left to move it. */
+    private fun showReorder(start: List<Track>, playlistName: String?) {
+        closeOverlay()
+        val items = start.toMutableList()
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col(look.bg))
+            setOnClickListener { }
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        top.addView(
+            label("اسحب من ☰ علشان ترتب", 16f, look.text),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val done = flat("حفظ ✓", 15f) {
+            saveOrder(items, playlistName)
+            closeOverlay()
+            render()
+        }
+        done.background = card(look.accent, look.accent)
+        done.setTextColor(col(look.onAccent))
+        top.addView(done, LinearLayout.LayoutParams(dp(90), dp(42)))
+        page.addView(top)
+
+        var from = -1
+        val adapter = object : BaseAdapter() {
+            override fun getCount(): Int = items.size
+            override fun getItem(position: Int): Any = items[position]
+            override fun getItemId(position: Int): Long = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val line = (convertView as? LinearLayout) ?: LinearLayout(this@PlayerActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(12), dp(16), dp(12))
+                    addView(
+                        label("☰", 24f, look.accent).apply { gravity = Gravity.CENTER },
+                        LinearLayout.LayoutParams(dp(64), dp(40))
+                    )
+                    addView(
+                        oneLine(label("", 15f, look.text)),
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                }
+                (line.getChildAt(1) as TextView).text = items[position].title
+                line.setBackgroundColor(if (position == from) col(look.surface) else Color.TRANSPARENT)
+                return line
+            }
+        }
+        val listView = ListView(this)
+        listView.adapter = adapter
+        listView.setOnTouchListener { _, event ->
+            val x = event.x.toInt()
+            val y = event.y.toInt()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    from = if (x < dp(64)) listView.pointToPosition(x, y) else -1
+                    if (from >= 0) adapter.notifyDataSetChanged()
+                }
+                MotionEvent.ACTION_MOVE -> if (from >= 0) {
+                    val to = listView.pointToPosition(listView.width / 2, y)
+                    if (to >= 0 && to != from) {
+                        items.add(to, items.removeAt(from))
+                        from = to
+                        adapter.notifyDataSetChanged()
+                    }
+                    if (y < dp(70)) listView.smoothScrollBy(-dp(70), 120)
+                    else if (y > listView.height - dp(70)) listView.smoothScrollBy(dp(70), 120)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (from >= 0) {
+                    from = -1
+                    adapter.notifyDataSetChanged()
+                    return@setOnTouchListener true
+                }
+            }
+            // While a song is held the list does not scroll by itself.
+            from >= 0
+        }
+        page.addView(listView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        overlay = page
+        frame.addView(page)
+        slideIn(page)
+    }
 
     // ---- favourites and playlists
 
@@ -491,7 +705,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun playlistSongs(name: String): List<Row> {
-        if (name == FAVORITES) return songRows(favoriteTracks())
+        if (name == FAVORITES) return songRows(sorted(favoriteTracks()))
         if (name == RECENT) return songRows(recentTracks())
         val playlist = playlists().find { it.name == name } ?: return emptyList()
         val byId = tracks.associateBy { it.id }
@@ -686,10 +900,22 @@ class PlayerActivity : AppCompatActivity() {
                 val texts = line.getChildAt(1) as LinearLayout
                 (texts.getChildAt(0) as TextView).text = row.title
                 (texts.getChildAt(1) as TextView).text = row.sub
+                val chosen = track != null && track.id == PlayerService.current()?.id
+                line.setBackgroundColor(
+                    if (chosen) (col(look.accent) and 0x00FFFFFF) or 0x33000000 else Color.TRANSPARENT
+                )
+                (texts.getChildAt(0) as TextView).setTextColor(col(if (chosen) look.accent else look.text))
                 return line
             }
         }
-        view.setOnItemClickListener { _, _, position, _ -> rows[position].onClick() }
+        view.setOnItemClickListener { _, line, position, _ ->
+            line?.let {
+                it.scaleX = 0.94f
+                it.scaleY = 0.94f
+                it.animate().scaleX(1f).scaleY(1f).setDuration(200L).start()
+            }
+            rows[position].onClick()
+        }
         view.setOnItemLongClickListener { _, _, position, _ ->
             rows[position].onLong?.invoke()
             true
@@ -829,35 +1055,14 @@ class PlayerActivity : AppCompatActivity() {
     private fun playVideo(video: Video) {
         closeOverlay()
         if (PlayerService.playing) command(PlayerService.ACTION_TOGGLE)
-        val page = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            keepScreenOn = true
-            setOnClickListener { }
-        }
-        val screen = VideoView(this)
-        val controls = MediaController(this)
-        controls.setAnchorView(screen)
-        screen.setMediaController(controls)
-        screen.setOnPreparedListener {
-            screen.start()
-            controls.show()
-        }
-        screen.setOnErrorListener { _, _, _ ->
+        val all = videos
+        val player = VideoScreen(this, all, maxOf(0, all.indexOfFirst { it.id == video.id })) {
             closeOverlay()
-            showText("مش قادر أشغله", "صيغة الفيديو دي مش مدعومة على موبايلك.")
-            true
+            paintSystemBars()
         }
-        screen.setVideoURI(ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, video.id))
-        page.addView(
-            screen,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER)
-        )
-        val close = flat("✕", 22f) { closeOverlay() }
-        close.setTextColor(Color.WHITE)
-        page.addView(close, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.END or Gravity.TOP))
-        videoView = screen
-        overlay = page
-        frame.addView(page)
+        videoScreen = player
+        overlay = player
+        frame.addView(player)
     }
 
     private fun showText(title: String, text: String) {
@@ -898,6 +1103,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         overlay = page
         frame.addView(page)
+        slideIn(page)
     }
 
     private fun addWidget(widget: Class<*>) {
@@ -914,8 +1120,11 @@ class PlayerActivity : AppCompatActivity() {
     // ---- side menu and now playing
 
     private fun closeOverlay() {
-        videoView?.stopPlayback()
-        videoView = null
+        videoScreen?.let {
+            it.release()
+            paintSystemBars()
+        }
+        videoScreen = null
         overlay?.let { frame.removeView(it) }
         overlay = null
         nowSeek = null
@@ -929,7 +1138,9 @@ class PlayerActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION", "MissingSuperCall")
     override fun onBackPressed() {
+        val video = videoScreen
         when {
+            video != null -> video.back()
             overlay != null -> closeOverlay()
             searching -> toggleSearch()
             group != null -> {
@@ -965,6 +1176,8 @@ class PlayerActivity : AppCompatActivity() {
         shade.addView(panel, FrameLayout.LayoutParams(dp(280), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START))
         overlay = shade
         frame.addView(shade)
+        panel.translationX = (if (panel.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) dp(280) else -dp(280)).toFloat()
+        panel.animate().translationX(0f).setDuration(220L).start()
     }
 
     private fun showNowPlaying() {
@@ -1056,6 +1269,7 @@ class PlayerActivity : AppCompatActivity() {
 
         overlay = page
         frame.addView(page)
+        slideIn(page)
         shownTrack = -1L
         syncPlayer()
     }
@@ -1090,6 +1304,7 @@ class PlayerActivity : AppCompatActivity() {
         miniPlay.text = icon
         if (track.id != shownTrack) {
             shownTrack = track.id
+            (content.getChildAt(0) as? ListView)?.invalidateViews()
             showArt(miniArt, track)
             nowArt?.let { showArt(it, track) }
             val isFavorite = track.id.toString() in favoriteIds()
@@ -1111,10 +1326,11 @@ class PlayerActivity : AppCompatActivity() {
         if (prefs.getInt("look", 0) != lookIndex) build()
         ui.removeCallbacks(tick)
         ui.post(tick)
+        videoScreen?.comeBack()
     }
 
     override fun onPause() {
-        videoView?.pause()
+        videoScreen?.pauseVideo()
         ui.removeCallbacks(tick)
         super.onPause()
     }
